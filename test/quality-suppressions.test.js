@@ -436,35 +436,36 @@ test("AC-3.11 a duplicate of an existing pattern in one script passes", async (t
   assertPass(entry);
 });
 
-for (const [label, flag, pattern] of [
-  ["underscore spelling with =", "--test_coverage_exclude=src/hidden/**", "src/hidden/**"],
-  ["underscore spelling with a space", "--test_coverage_exclude src/hidden/**", "src/hidden/**"],
-  ["bare NODE_OPTIONS value", "NODE_OPTIONS=--test-coverage-exclude=src/hidden/**", "src/hidden/**"],
-  ["quoted NODE_OPTIONS value", "NODE_OPTIONS='--test-coverage-exclude=src/hidden/**'", "src/hidden/**"],
-]) {
-  test(`AC-3.12 ${label} is detected`, async (t) => {
-    const script = flag.startsWith("NODE_OPTIONS") ? `${flag} ${withFlag("")}` : withFlag(flag);
-    const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
-      write(d, "package.json", pkg({ test: script })),
-    );
-    assert.equal(entry.status, "fail");
-    assert.ok(entry.violations[0].message.includes(pattern), entry.violations[0].message);
-  });
+async function expectNodeOptionsFail(t, script, pattern) {
+  const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
+    write(d, "package.json", pkg({ test: script })),
+  );
+  assert.equal(entry.status, "fail");
+  assert.ok(entry.violations[0].message.includes(pattern), entry.violations[0].message);
 }
 
-for (const [label, build] of [
-  ["env wrapper", (v) => `env NODE_OPTIONS=${v} ${withFlag("")}`],
-  ["export before &&", (v) => `export NODE_OPTIONS=${v} && ${withFlag("")}`],
-  ["cross-env wrapper", (v) => `cross-env NODE_OPTIONS=${v} ${withFlag("")}`],
-]) {
-  test(`AC-3.13 NODE_OPTIONS after ${label} is detected`, async (t) => {
-    const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
-      write(d, "package.json", pkg({ test: build("--test-coverage-exclude=src/hidden/**") })),
-    );
-    assert.equal(entry.status, "fail");
-    assert.ok(entry.violations[0].message.includes("src/hidden/**"), entry.violations[0].message);
-  });
-}
+const HIDDEN = "src/hidden/**";
+
+test("AC-3.12 underscore spelling with = is detected", (t) =>
+  expectNodeOptionsFail(t, withFlag("--test_coverage_exclude=src/hidden/**"), HIDDEN));
+
+test("AC-3.12 underscore spelling with a space is detected", (t) =>
+  expectNodeOptionsFail(t, withFlag("--test_coverage_exclude src/hidden/**"), HIDDEN));
+
+test("AC-3.12 bare NODE_OPTIONS value is detected", (t) =>
+  expectNodeOptionsFail(t, `NODE_OPTIONS=--test-coverage-exclude=${HIDDEN} ${withFlag("")}`, HIDDEN));
+
+test("AC-3.12 quoted NODE_OPTIONS value is detected", (t) =>
+  expectNodeOptionsFail(t, `NODE_OPTIONS='--test-coverage-exclude=${HIDDEN}' ${withFlag("")}`, HIDDEN));
+
+test("AC-3.13 NODE_OPTIONS after env wrapper is detected", (t) =>
+  expectNodeOptionsFail(t, `env NODE_OPTIONS=--test-coverage-exclude=${HIDDEN} ${withFlag("")}`, HIDDEN));
+
+test("AC-3.13 NODE_OPTIONS after export before && is detected", (t) =>
+  expectNodeOptionsFail(t, `export NODE_OPTIONS=--test-coverage-exclude=${HIDDEN} && ${withFlag("")}`, HIDDEN));
+
+test("AC-3.13 NODE_OPTIONS after cross-env wrapper is detected", (t) =>
+  expectNodeOptionsFail(t, `cross-env NODE_OPTIONS=--test-coverage-exclude=${HIDDEN} ${withFlag("")}`, HIDDEN));
 
 test("AC-3.12 an unrelated env assignment is untouched", async (t) => {
   const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
