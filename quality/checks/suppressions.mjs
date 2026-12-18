@@ -39,13 +39,37 @@ function readHead(root, file) {
   return existsSync(full) ? readFileSync(full, "utf8") : null;
 }
 
+// Removes comments and trailing commas outside of string literals.
+function stripJsonc(text) {
+  let out = "";
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    const next = text[i + 1];
+    if (ch === '"') {
+      let end = i + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      out += text.slice(i, end + 1);
+      i = end + 1;
+    } else if (ch === "/" && next === "/") {
+      while (i < text.length && text[i] !== "\n") i += 1;
+    } else if (ch === "/" && next === "*") {
+      const end = text.indexOf("*/", i + 2);
+      i = end === -1 ? text.length : end + 2;
+    } else {
+      out += ch;
+      i += 1;
+    }
+  }
+  return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
 function parseJson(text) {
   if (text === null) return null;
   try {
     return JSON.parse(text);
   } catch {
-    const relaxed = text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "").replace(/,(\s*[}\]])/g, "$1");
-    return JSON.parse(relaxed);
+    return JSON.parse(stripJsonc(text));
   }
 }
 

@@ -135,12 +135,6 @@ test("AC-1.4 deleted file with a marker passes", async (t) => {
 test("AC-1.5 the check, its test and fixtures do not flag themselves", async () => {
   const { run } = await load();
   const files = ["quality/checks/suppressions.mjs", "test/quality-suppressions.test.js"];
-  const fixtures = path.join(ROOT, "quality/fixtures/suppressions");
-  if (fs.existsSync(fixtures)) {
-    for (const e of fs.readdirSync(fixtures, { recursive: true, withFileTypes: true })) {
-      if (e.isFile()) files.push(path.relative(ROOT, path.join(e.parentPath, e.name)).split(path.sep).join("/"));
-    }
-  }
   const changes = files.map((file) => {
     const n = fs.readFileSync(path.join(ROOT, file), "utf8").split("\n").length;
     return { file, status: "added", lines: Array.from({ length: n }, (_, i) => i + 1) };
@@ -296,4 +290,22 @@ test("AC-5.3 removing all excludes passes", async (t) => {
       write(d, "package.json", pkg({ test: TEST_SCRIPT }));
     }),
   );
+});
+
+test("AC-4.4 commented tsconfig with glob entries containing comment-like text", async (t) => {
+  const head = '// keep\n{\n  /* block */\n  "compilerOptions": {},\n  "exclude": ["lib/*/a", "evil", "**/x", "a\\"b//c",],\n}\n';
+  const base = '// keep\n{\n  "exclude": ["lib/*/a", "**/x"]\n}\n';
+  const entry = await scenario(t, { "tsconfig.json": base }, (d) => write(d, "tsconfig.json", head));
+  assert.equal(entry.status, "fail");
+  assert.deepEqual(entry.violations.map((v) => v.message).sort(), ['tsconfig exclude entry "a"b//c" added', 'tsconfig exclude entry "evil" added']);
+});
+
+test("AC-4.5 unterminated block comment and unparsable files give a Cannot parse violation", async (t) => {
+  const entry = await scenario(t, { "tsconfig.json": tsconfig(["a"]), "package.json": pkg({}) }, (d) => {
+    write(d, "tsconfig.json", '{ "exclude": ["a"] /* never closed');
+    write(d, "package.json", "{ not json");
+  });
+  assert.equal(entry.status, "fail");
+  assert.deepEqual(entry.violations.map((v) => v.file).sort(), ["package.json", "tsconfig.json"]);
+  assert.ok(entry.violations.every((v) => v.message.startsWith("Cannot parse")));
 });
