@@ -458,12 +458,7 @@ test("AC-7.2 real metrics line up, including on a renamed file", async (t) => {
   commit(dir, "rename and grow");
   if (lizardMissing(t)) return;
   const r = await runCheck(dir);
-  assert.equal(r.status, "fail");
-  const messages = r.violations.map((v) => `${v.file}: ${v.message}`);
-  assert.deepEqual(messages, [
-    "app/new.mjs: wide(): parameter count 7, limit 6 (6 on the base branch)",
-    "app/new.mjs: longer(): lines of code 85, limit 80 (70 on the base branch)",
-  ]);
+  assert.deepEqual([r.status, ...r.violations.map((v) => `${v.file}: ${v.message}`)], ["fail", "app/new.mjs: wide(): parameter count 7, limit 6 (6 on the base branch)", "app/new.mjs: longer(): lines of code 85, limit 80 (70 on the base branch)"]);
 });
 
 function unchangedRepo(t) {
