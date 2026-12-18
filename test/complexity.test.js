@@ -262,11 +262,11 @@ test("AC-7.1 base values come from lizard on git show of the merge base", { skip
 
 test("AC-7.2 real metrics line up, including on a renamed file", { skip: SKIP }, async (t) => {
   const dir = repo(t);
-  write(dir, "app/old.mjs", `function wide(a, b, c, d, e, f) {\n  return a;\n}\n${longFn(68)}`);
+  write(dir, "app/old.mjs", `function wide(a, b, c, d, e, f) {\n  return a;\n}\n${longFn(66)}`);
   commit(dir, "base");
   git(dir, ["checkout", "-q", "-b", "feature"]);
   git(dir, ["mv", "app/old.mjs", "app/new.mjs"]);
-  write(dir, "app/new.mjs", `function wide(a, b, c, d, e, f, g) {\n  return a;\n}\n${longFn(83)}`);
+  write(dir, "app/new.mjs", `function wide(a, b, c, d, e, f, g) {\n  return a;\n}\n${longFn(81)}`);
   commit(dir, "rename and grow");
   const r = await runCheck(dir);
   assert.equal(r.status, "fail");
