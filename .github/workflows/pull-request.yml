@@ -54,11 +54,28 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          listed="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/artifacts?name=coverage-baseline&per_page=100" --jq '.artifacts[] | select(.expired == false) | .workflow_run.id')"
-          run_ids="$(printf '%s\n' "$listed" | sort -u)"
+          err="$(mktemp)"
+          is_gone() { grep -q 'HTTP 404' "$err"; }
+          listed="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/artifacts?name=coverage-baseline&per_page=100")"
+          run_ids="$(printf '%s' "$listed" | node -e '
+            const pages = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const live = pages.flatMap((p) => p.artifacts).filter((a) => !a.expired);
+            console.log([...new Set(live.map((a) => a.workflow_run.id))].join("\n"));
+          ')"
           candidates=""
           for run_id in $run_ids; do
-            number="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" --jq 'select(.conclusion == "success" and .event == "push" and .head_branch == "main" and (.path | split("@")[0]) == ".github/workflows/pull-request.yml") | .run_number')"
+            if ! run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" 2>"$err")"; then
+              if is_gone; then
+                echo "Run $run_id is gone; skipping it"
+                continue
+              fi
+              cat "$err" >&2
+              exit 1
+            fi
+            number="$(printf '%s' "$run_json" | node -e '
+              const r = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              if (r.conclusion === "success" && r.event === "push" && r.head_branch === "main" && r.path.split("@")[0] === ".github/workflows/pull-request.yml") console.log(r.run_number);
+            ')"
             if [ -n "$number" ]; then
               candidates="$candidates$number $run_id"$'\n'
             fi
@@ -68,7 +85,17 @@ jobs:
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name coverage-baseline --dir quality-baseline; then
               exit 0
             fi
-            remaining="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?name=coverage-baseline" --jq '[.artifacts[] | select(.expired == false)] | length')"
+            if remaining_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts?name=coverage-baseline" 2>"$err")"; then
+              remaining="$(printf '%s' "$remaining_json" | node -e '
+                const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+                console.log(d.artifacts.filter((a) => !a.expired).length);
+              ')"
+            elif is_gone; then
+              remaining=0
+            else
+              cat "$err" >&2
+              exit 1
+            fi
             if [ "$remaining" != "0" ]; then
               echo "Download of coverage-baseline from run $run_id failed"
               exit 1
