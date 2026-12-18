@@ -306,8 +306,7 @@ async function withLizard(command, fn) {
   try {
     return await fn();
   } finally {
-    if (saved === undefined) delete process.env.QUALITY_LIZARD;
-    else process.env.QUALITY_LIZARD = saved;
+    saved === undefined ? delete process.env.QUALITY_LIZARD : (process.env.QUALITY_LIZARD = saved);
   }
 }
 
@@ -439,8 +438,7 @@ async function assertGrowth(dir) {
 
 test("AC-7.1 base values come from lizard on git show of the merge base", async (t) => {
   const dir = growthRepo(t);
-  if (lizardMissing(t)) return;
-  await assertGrowth(dir);
+  await (lizardMissing(t) || assertGrowth(dir));
 });
 
 test("AC-7 growth against the merge base is reported with a stand-in analyzer", async (t) => {
@@ -456,10 +454,12 @@ test("AC-7.2 real metrics line up, including on a renamed file", async (t) => {
   git(dir, ["mv", "app/old.mjs", "app/new.mjs"]);
   write(dir, "app/new.mjs", `function wide(a, b, c, d, e, f, g) {\n  return a;\n}\n${longFn(81)}`);
   commit(dir, "rename and grow");
-  if (lizardMissing(t)) return;
+  await (lizardMissing(t) || assertRename(dir));
+});
+async function assertRename(dir) {
   const r = await runCheck(dir);
   assert.deepEqual([r.status, ...r.violations.map((v) => `${v.file}: ${v.message}`)], ["fail", "app/new.mjs: wide(): parameter count 7, limit 6 (6 on the base branch)", "app/new.mjs: longer(): lines of code 85, limit 80 (70 on the base branch)"]);
-});
+}
 
 function unchangedRepo(t) {
   const dir = repo(t);
@@ -477,8 +477,7 @@ async function assertUnchanged(dir) {
 
 test("AC-7.3 a function over the limit on base and unchanged in value passes", async (t) => {
   const dir = unchangedRepo(t);
-  if (lizardMissing(t)) return;
-  await assertUnchanged(dir);
+  await (lizardMissing(t) || assertUnchanged(dir));
 });
 
 test("AC-7 an over-limit function that does not grow passes with a stand-in analyzer", async (t) => {
@@ -516,12 +515,20 @@ test("AC-7.4 a missing lizard never passes silently", async (t) => {
   }
 });
 
-test("AC-7.4 an unreadable base file never passes silently", async (t) => {
+async function assertUnreadableBase(context, lizard) {
   const { run } = await load();
-  const context = failureRepo(t);
   const bogus = { ...context, mergeBase: "0".repeat(40) };
-  // the base read fails in git whichever analyzer is installed
-  await withLizard(SKIP ? stubLizard(t) : process.env.QUALITY_LIZARD || "lizard", () => assert.rejects(run(bogus), /git show/));
+  await withLizard(lizard, () => assert.rejects(run(bogus), /git show/));
+}
+
+// Real-analyzer case: skipped with a visible reason when the pinned lizard is not installed.
+test("AC-7.4 an unreadable base file never passes silently", async (t) => {
+  const context = failureRepo(t);
+  await (lizardMissing(t) || assertUnreadableBase(context, process.env.QUALITY_LIZARD || "lizard"));
+});
+
+test("AC-7.4 an unreadable base file rejects with the git error with a stand-in analyzer", async (t) => {
+  await assertUnreadableBase(failureRepo(t), stubLizard(t));
 });
 
 function bigRepo(t) {
@@ -555,8 +562,7 @@ function assertCli(dir, lizard) {
 
 test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", async (t) => {
   const dir = bigRepo(t);
-  if (lizardMissing(t)) return;
-  assertCli(dir);
+  await (lizardMissing(t) || assertCli(dir));
 });
 
 test("AC-1 npm run quality reports the complexity entry with a stand-in analyzer", async (t) => {
