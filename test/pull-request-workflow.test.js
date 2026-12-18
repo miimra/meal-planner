@@ -13,7 +13,7 @@ const text = fs.readFileSync(path.join(WORKFLOWS, "pull-request.yml"), "utf8");
 
 const allJobs = text
   .slice(text.indexOf("\njobs:") + 1)
-  .split(/\n(?=  [A-Za-z_][\w-]*:[ \t]*(?:#.*)?\n)/)
+  .split(/\n(?=  (?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+"):[ \t]*(?:#.*)?\n)/)
   .slice(1);
 
 function jobText(name) {
@@ -45,6 +45,20 @@ const run = (s) => {
     if (!lines[j].trim().startsWith("#")) body.push(lines[j].trim());
   }
   return body.join("\n").trim();
+};
+// The run script exactly as GitHub Actions receives it: only a literal (`|`) block scalar,
+// with just the block's own indentation removed. Relative indentation and comment lines stay.
+// A folded (`>`) or inline script returns undefined, so a test that runs it fails.
+const script = (s) => {
+  const lines = s.split("\n");
+  const i = lines.findIndex((l) => /^(?: {6}- | {8})run:\s*\|[+-]?\s*$/.test(l));
+  if (i < 0) return undefined;
+  const block = [];
+  for (let j = i + 1; j < lines.length && (/^ {10,}\S/.test(lines[j]) || lines[j].trim() === ""); j++) block.push(lines[j]);
+  const first = block.find((l) => l.trim() !== "");
+  if (!first) return "";
+  const indent = /^ */.exec(first)[0].length;
+  return block.map((l) => l.slice(Math.min(indent, /^ */.exec(l)[0].length))).join("\n").replace(/\n+$/, "") + "\n";
 };
 // Step-level keys only: `- key:` on the marker line or `key:` at the step's own indent.
 const field = (s, key) => {
@@ -154,6 +168,9 @@ test("AC-4.1 lizard is installed from the pinned requirements file", () => {
 test("AC-4.2 history for the merge base is available", () => {
   assert.ok(iQuality >= 0);
   const checkout = testSteps.find((s) => /uses: actions\/checkout@/.test(s));
+  assert.ok(checkout);
+  // The full-history checkout has to run before quality reads origin/main.
+  assert.ok(testSteps.indexOf(checkout) < iQuality);
   assert.equal(input(checkout, "ref"), "${{ github.event.pull_request.head.sha }}");
   assert.equal(input(checkout, "fetch-depth"), "0");
   assert.equal(field(checkout, "if"), null);
@@ -182,6 +199,8 @@ test("AC-5.3 exactly two uploads with unique names and paths", () => {
 
 test("AC-6.1 baseline is downloaded from the latest successful main run", () => {
   assert.ok(download);
+  // A folded scalar would join the script's lines; it must be a literal block.
+  assert.equal(typeof script(download), "string");
   assert.ok(iQuality >= 0 && iDownload < iQuality);
   assert.equal(unwrap(field(download, "if")), "github.event_name == 'pull_request' && !cancelled()");
   assert.match(download, /^\s+GH_TOKEN: \$\{\{ (github\.token|secrets\.GITHUB_TOKEN) \}\}$/m);
@@ -253,7 +272,7 @@ cat "$file"
 `,
     { mode: 0o755 },
   );
-  const r = spawnSync("bash", ["-e", "-c", run(download)], {
+  const r = spawnSync("bash", ["-e", "-c", script(download)], {
     cwd,
     encoding: "utf8",
     env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, GITHUB_REPOSITORY: "o/r" },
@@ -385,7 +404,8 @@ test("AC-7.2 the quality step does not depend on the download", () => {
 test("AC-8.1 added actions are pinned", () => {
   assert.ok(uploads.length > 0);
   const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
-  const jobId = (job) => /^ {2}([A-Za-z_][\w-]*):/.exec(job)[1];
+  // Plain or quoted job key, normalized to its bare name.
+  const jobId = (job) => /^ {2}((?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+")):/.exec(job)[1].replace(/^(['"])(.*)\1$/, "$2");
   const exempt = { test: ["actions/checkout@v4", "actions/setup-node@v4"], build: ["actions/checkout@v4", "actions/setup-node@v4"] };
   for (const job of allJobs) {
     const id = jobId(job);
@@ -409,7 +429,7 @@ test("AC-8.2 installed tools are pinned", () => {
   for (const c of pips) assert.equal(c, PIP_CMD);
   for (const raw of commands(runs)) {
     const c = raw.replace(/^(?:(?:env|sudo|command|exec)(?:\s+(?:-\S+|\w+=\S*))*\s+)+/, "");
-    assert.ok(!(/^npm\b/.test(c) && /\b(install|i|add)\b/.test(c) && /(^|\s)(-g|--global)(\s|=|$)/.test(c)), c);
+    assert.ok(!(/^npm\b/.test(c) && /\b(install|i|add)\b/.test(c) && /(^|\s)(?:(?:-g|--global)(?:\s|=|$)|--location(?:=|\s+)["']?global["']?(?:\s|$))/.test(c)), c);
   }
   assert.ok(!/\bnpx\b|apt-get install|gh extension install/.test(runs));
   assert.ok(reqLines.length > 0);
