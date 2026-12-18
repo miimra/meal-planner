@@ -61,7 +61,7 @@ function stripJsonc(text) {
       out += text.slice(i, end + 1);
       i = end + 1;
     } else if (ch === "/" && next === "/") {
-      while (i < text.length && text[i] !== "\n") i += 1;
+      while (i < text.length && !"\n\r\u2028\u2029".includes(text[i])) i += 1;
     } else if (ch === "/" && next === "*") {
       const end = text.indexOf("*/", i + 2);
       i = end === -1 ? text.length : end + 2;
@@ -74,7 +74,8 @@ function stripJsonc(text) {
   return out.replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (match, str, close) => str ?? close);
 }
 
-function parseJson(text) {
+function parseJson(input) {
+  const text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
   try {
     return JSON.parse(text);
   } catch {
@@ -104,57 +105,80 @@ function scanMarkers(root, change, violations) {
   }
 }
 
-// Splits a shell command into words, keeping quoted text together.
-function shellWords(script) {
-  const words = [];
+// Splits a shell script into commands of words. Quotes group text, a backslash
+// escapes the next character, and an unquoted word starting with # is a comment.
+function shellCommands(script) {
+  const commands = [];
+  let words = [];
   let word = null;
   let quote = null;
-  for (const ch of script) {
-    if (quote) {
-      if (ch === quote) quote = null;
+  const endWord = () => {
+    if (word !== null) words.push(word);
+    word = null;
+  };
+  const endCommand = () => {
+    endWord();
+    if (words.length) commands.push(words);
+    words = [];
+  };
+  for (let i = 0; i < script.length; i += 1) {
+    const ch = script[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      else word += ch;
+    } else if (ch === "\\" && i + 1 < script.length && (quote === null || '"\\$`'.includes(script[i + 1]))) {
+      i += 1;
+      if (script[i] !== "\n") word = (word ?? "") + script[i];
+    } else if (quote === '"') {
+      if (ch === '"') quote = null;
       else word += ch;
     } else if (ch === '"' || ch === "'") {
       quote = ch;
       word ??= "";
-    } else if (/[\s;&|]/.test(ch)) {
-      if (word !== null) words.push(word);
-      word = null;
+    } else if (ch === "#" && word === null) {
+      while (i + 1 < script.length && script[i + 1] !== "\n") i += 1;
+    } else if (/[;&|\n]/.test(ch)) {
+      endCommand();
+    } else if (/\s/.test(ch)) {
+      endWord();
     } else {
       word = (word ?? "") + ch;
     }
   }
-  if (word !== null) words.push(word);
-  return words;
+  endCommand();
+  return commands;
 }
 
 const COVERAGE_FLAG = /^--test-coverage-(exclude|include)(?:=([\s\S]*))?$/;
+const INERT_COMMANDS = new Set(["echo", "printf", "true", ":"]);
 
-// Returns Map<script name, Map<"kind\0pattern", occurrences>>.
+// Returns Map<script name, Set<"kind\0pattern">> of flags that real commands receive.
 function coverageFlags(pkg) {
   const scripts = new Map();
   for (const [name, script] of Object.entries(pkg?.scripts ?? {})) {
     if (typeof script !== "string") continue;
-    const counts = new Map();
-    const words = shellWords(script);
-    for (let i = 0; i < words.length; i += 1) {
-      const match = COVERAGE_FLAG.exec(words[i]);
-      if (!match) continue;
-      const pattern = match[2] ?? words[(i += 1)];
-      if (pattern === undefined) continue;
-      const key = `${match[1]}\u0000${pattern}`;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+    const found = new Set();
+    for (const words of shellCommands(script)) {
+      const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
+      if (start === -1 || INERT_COMMANDS.has(words[start])) continue;
+      for (let i = start + 1; i < words.length; i += 1) {
+        const match = COVERAGE_FLAG.exec(words[i]);
+        if (!match) continue;
+        const pattern = match[2] ?? words[(i += 1)];
+        if (pattern !== undefined) found.add(`${match[1]}\u0000${pattern}`);
+      }
     }
-    scripts.set(name, counts);
+    scripts.set(name, found);
   }
   return scripts;
 }
 
 function checkPackage(context, change, entry, violations) {
-  const base = coverageFlags(parseBase(gitShow(context.root, context.mergeBase, change.oldFile ?? change.file)));
+  const base = coverageFlags(parseBase(gitShow(context.root, context.mergeBase, change.file)));
   for (const [name, flags] of coverageFlags(parseJson(entry.text))) {
     const before = base.get(name);
-    for (const [key, count] of flags) {
-      if (count <= (before?.get(key) ?? 0)) continue;
+    for (const key of flags) {
+      if (before?.has(key)) continue;
       const [kind, pattern] = key.split("\u0000");
       violations.push({ file: change.file, message: `Coverage ${kind} pattern "${pattern}" added to package.json script "${name}"` });
     }
@@ -162,7 +186,7 @@ function checkPackage(context, change, entry, violations) {
 }
 
 function checkTsconfig(context, change, entry, violations) {
-  const base = parseBase(gitShow(context.root, context.mergeBase, change.oldFile ?? change.file));
+  const base = parseBase(gitShow(context.root, context.mergeBase, change.file));
   const known = new Set(Array.isArray(base?.exclude) ? base.exclude : []);
   const head = parseJson(entry.text);
   for (const item of Array.isArray(head?.exclude) ? head.exclude : []) {

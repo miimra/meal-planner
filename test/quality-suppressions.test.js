@@ -388,3 +388,65 @@ test("AC-3.7 an unparsable base package.json counts as allowing nothing", async 
   assert.equal(entry.status, "fail");
   assert.ok(entry.violations.some((v) => v.message.includes("x/**")));
 });
+
+test("AC-4.8 a template renamed onto tsconfig.json is compared against the base tsconfig.json", async (t) => {
+  const entry = await scenario(t, { "sample.json": tsconfig(["a"]) }, (d) => {
+    git(d, ["mv", "sample.json", "tsconfig.json"]);
+  });
+  assert.equal(entry.status, "fail");
+  assert.equal(entry.violations[0].file, "tsconfig.json");
+  assert.ok(entry.violations[0].message.includes('"a"'));
+});
+
+test("AC-3.8 a template renamed onto package.json is compared against the base package.json", async (t) => {
+  const entry = await scenario(t, { "sample.json": pkg({ test: withFlag("--test-coverage-exclude=src/**") }) }, (d) => {
+    git(d, ["mv", "sample.json", "package.json"]);
+  });
+  assert.equal(entry.status, "fail");
+  assert.ok(entry.violations[0].message.includes("src/**"));
+});
+
+test("AC-3.9 escaped spaces stay inside one argument", async (t) => {
+  const entry = await scenario(t, { "package.json": pkg({ test: TEST_SCRIPT }) }, (d) =>
+    write(d, "package.json", pkg({ test: withFlag("--test-coverage-exclude=src/old\\ files/**") })),
+  );
+  assert.equal(entry.status, "fail");
+  assert.equal(entry.violations.length, 1);
+  assert.ok(entry.violations[0].message.includes("src/old files/**"), entry.violations[0].message);
+});
+
+test("AC-3.10 comments and other commands are inert; uncommenting activates a flag", async (t) => {
+  const flag = "--test-coverage-exclude=src/**";
+  const inert = await scenario(t, { "package.json": pkg({ test: TEST_SCRIPT }) }, (d) =>
+    write(d, "package.json", pkg({ test: `${TEST_SCRIPT} # ${flag}`, say: `echo "${flag}"`, other: "node x.js" })),
+  );
+  assertPass(inert);
+  const active = await scenario(t, { "package.json": pkg({ test: `${TEST_SCRIPT} # ${flag}` }) }, (d) =>
+    write(d, "package.json", pkg({ test: `${TEST_SCRIPT} ${flag}` })),
+  );
+  assert.equal(active.status, "fail");
+  assert.ok(active.violations[0].message.includes("src/**"));
+});
+
+test("AC-3.11 a duplicate of an existing pattern in one script passes", async (t) => {
+  const flag = "--test-coverage-exclude=lib.cjs";
+  const entry = await scenario(t, { "package.json": pkg({ test: withFlag(flag) }) }, (d) =>
+    write(d, "package.json", pkg({ test: withFlag(`${flag} ${flag}`) })),
+  );
+  assertPass(entry);
+});
+
+test("AC-4.9 a UTF-8 BOM in tsconfig.json is tolerated", async (t) => {
+  const entry = await scenario(t, { "tsconfig.json": "﻿" + tsconfig(["node_modules", "remove-me"]) }, (d) =>
+    write(d, "tsconfig.json", "﻿" + tsconfig(["node_modules"])),
+  );
+  assertPass(entry);
+});
+
+test("AC-4.10 a line comment ends at a carriage return", async (t) => {
+  const entry = await scenario(t, { "tsconfig.json": "{}\n" }, (d) =>
+    write(d, "tsconfig.json", '{ // TypeScript config\r"exclude": ["src/legacy"] }\n'),
+  );
+  assert.equal(entry.status, "fail");
+  assert.ok(entry.violations[0].message.includes("src/legacy"), entry.violations[0].message);
+});
