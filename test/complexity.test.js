@@ -166,9 +166,14 @@ test("AC-4.3 same-name functions pair by source order when only one side lists t
 
 test("AC-4.4 first and last line count as changed and renames use oldFile", async () => {
   const head = { "app/h.ts": [fn("handle", 20, 60, 17)] };
+  const base = { "app/h.ts": [fn("handle", 20, 60, 12)] };
   for (const line of [20, 60]) {
-    const r = await evaluate([mod("app/h.ts", [line])], head);
-    assert.equal(r.violations.length, 1, `line ${line}`);
+    const r = await evaluate([mod("app/h.ts", [line])], head, base);
+    assert.deepEqual(r.violations, [msg("app/h.ts", 20, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")], `line ${line}`);
+  }
+  for (const line of [19, 61]) {
+    const r = await evaluate([mod("app/h.ts", [line])], head, base);
+    assert.deepEqual(r.violations, [], `line ${line}`);
   }
   const r = await evaluate(
     [{ file: "app/new.ts", status: "renamed", oldFile: "app/old.ts", lines: [12] }],
@@ -317,10 +322,12 @@ test("AC-7 run() measures head from the working tree and base from git show of t
   write(dir, "app/f.js", `// ${"if ".repeat(24)}\n`);
   commit(dir, "main moves on");
   git(dir, ["checkout", "-q", "feature"]);
-  const r = await withLizard(stub, () => runCheck(dir));
-  assert.equal(r.status, "fail");
-  assert.deepEqual(r.violations, [msg("app/f.js", 1, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
-  assert.equal(git(dir, ["status", "--porcelain"]), "");
+  const committed = await withLizard(stub, () => runCheck(dir));
+  assert.deepEqual(committed.violations, [msg("app/f.js", 1, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
+  // an unstaged edit: the head side is the working tree, not the HEAD blob
+  write(dir, "app/f.js", `// ${"if ".repeat(20)}\n`);
+  const edited = await withLizard(stub, () => runCheck(dir));
+  assert.deepEqual(edited.violations, [msg("app/f.js", 1, "handle(): cyclomatic complexity 21, limit 15 (12 on the base branch)")]);
 });
 
 test("AC-7 run() uses oldFile for the base of a renamed file", async (t) => {
@@ -366,6 +373,12 @@ function lizardAvailable() {
   return candidates.some((c) => spawnSync(c[0], [...c.slice(1), "--version"]).status === 0);
 }
 const SKIP = lizardAvailable() ? false : "pinned lizard (quality/requirements.txt) is not installed";
+// Marks the test skipped with a visible reason when lizard is missing. The setup before
+// this call still runs, so only the lizard-dependent tail is left unexecuted.
+function lizardMissing(t) {
+  if (SKIP) t.skip(SKIP);
+  return Boolean(SKIP);
+}
 
 function git(dir, args) {
   const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
@@ -401,7 +414,7 @@ async function runCheck(dir, base = "main") {
   return run({ root: dir, mergeBase, limits: { complexity: LIMITS }, changes: parseDiff(diff) });
 }
 
-test("AC-7.1 base values come from lizard on git show of the merge base", { skip: SKIP }, async (t) => {
+test("AC-7.1 base values come from lizard on git show of the merge base", async (t) => {
   const dir = repo(t);
   write(dir, "app/f.js", handle(11));
   commit(dir, "base");
@@ -412,13 +425,14 @@ test("AC-7.1 base values come from lizard on git show of the merge base", { skip
   write(dir, "app/f.js", handle(24));
   commit(dir, "main moves on");
   git(dir, ["checkout", "-q", "feature"]);
+  if (lizardMissing(t)) return;
   const r = await runCheck(dir);
   assert.equal(r.status, "fail");
   assert.deepEqual(r.violations, [msg("app/f.js", 1, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
   assert.equal(git(dir, ["status", "--porcelain"]), "");
 });
 
-test("AC-7.2 real metrics line up, including on a renamed file", { skip: SKIP }, async (t) => {
+test("AC-7.2 real metrics line up, including on a renamed file", async (t) => {
   const dir = repo(t);
   write(dir, "app/old.mjs", `function wide(a, b, c, d, e, f) {\n  return a;\n}\n${longFn(66)}`);
   commit(dir, "base");
@@ -426,6 +440,7 @@ test("AC-7.2 real metrics line up, including on a renamed file", { skip: SKIP },
   git(dir, ["mv", "app/old.mjs", "app/new.mjs"]);
   write(dir, "app/new.mjs", `function wide(a, b, c, d, e, f, g) {\n  return a;\n}\n${longFn(81)}`);
   commit(dir, "rename and grow");
+  if (lizardMissing(t)) return;
   const r = await runCheck(dir);
   assert.equal(r.status, "fail");
   const messages = r.violations.map((v) => `${v.file}: ${v.message}`);
@@ -435,13 +450,14 @@ test("AC-7.2 real metrics line up, including on a renamed file", { skip: SKIP },
   ]);
 });
 
-test("AC-7.3 a function over the limit on base and unchanged in value passes", { skip: SKIP }, async (t) => {
+test("AC-7.3 a function over the limit on base and unchanged in value passes", async (t) => {
   const dir = repo(t);
   write(dir, "app/f.js", handle(19));
   commit(dir, "base");
   git(dir, ["checkout", "-q", "-b", "feature"]);
   write(dir, "app/f.js", handle(19).replace("  let y = 0;\n", "  let y = 0;\n  // note\n") + "function tiny() {\n  return 1;\n}\n");
   commit(dir, "comment");
+  if (lizardMissing(t)) return;
   const r = await runCheck(dir);
   assert.equal(r.status, "pass");
   assert.deepEqual(r.violations, []);
@@ -477,13 +493,14 @@ test("AC-7.4 a missing lizard never passes silently", async (t) => {
   }
 });
 
-test("AC-7.4 an unreadable base file never passes silently", { skip: SKIP }, async (t) => {
+test("AC-7.4 an unreadable base file never passes silently", async (t) => {
   const { run } = await load();
   const context = failureRepo(t);
+  if (lizardMissing(t)) return;
   await assert.rejects(run({ ...context, mergeBase: "0".repeat(40) }), /git show/);
 });
 
-test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", { skip: SKIP }, async (t) => {
+test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", async (t) => {
   const dir = repo(t);
   fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
   write(dir, "package.json", JSON.stringify({ scripts: { quality: "node quality/run.mjs" } }));
@@ -495,6 +512,7 @@ test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", {
   commit(dir, "add big");
   const env = { ...process.env, QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
+  if (lizardMissing(t)) return;
   const r = spawnSync("npm", ["run", "quality", "--silent"], { cwd: dir, encoding: "utf8", env });
   assert.equal(r.status, 1, r.stderr);
   const report = JSON.parse(fs.readFileSync(path.join(dir, "quality-report.json"), "utf8"));
