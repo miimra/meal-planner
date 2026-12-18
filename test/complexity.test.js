@@ -1,0 +1,335 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { pathToFileURL } = require("node:url");
+
+const ROOT = path.resolve(__dirname, "..");
+const LIMITS = { cyclomatic: 15, nloc: 80, parameters: 6 };
+const TITLE = "Complexity of changed functions";
+const load = () => import(pathToFileURL(path.join(ROOT, "quality/checks/complexity.mjs")).href);
+const loadRunner = () => import(pathToFileURL(path.join(ROOT, "quality/run.mjs")).href);
+
+const fn = (name, startLine, endLine, cyclomatic = 1, nloc = 5, parameters = 0) => ({
+  name, startLine, endLine, cyclomatic, nloc, parameters,
+});
+const msg = (file, line, message) => ({ file, line, message });
+
+async function evaluate(changes, head, base = {}) {
+  const { evaluate: evalCheck } = await load();
+  return evalCheck({ changes, headMetrics: head, baseMetrics: base, limits: LIMITS });
+}
+
+const mod = (file, lines, extra = {}) => ({ file, status: "modified", lines, ...extra });
+const added = (file) => ({ file, status: "added", lines: [1, 2, 3] });
+
+test("AC-1.1 new function over cyclomatic limit fails with file, line, name, value, limit", async () => {
+  const r = await evaluate([mod("app/lib/x.ts", [10, 11, 12])], { "app/lib/x.ts": [fn("handle", 10, 40, 17, 30, 2)] });
+  assert.equal(r.id, "complexity");
+  assert.equal(r.title, TITLE);
+  assert.equal(r.status, "fail");
+  assert.deepEqual(r.violations, [msg("app/lib/x.ts", 10, "handle(): cyclomatic complexity 17, limit 15")]);
+  assert.ok(r.summary.length > 0);
+});
+
+test("AC-1.2 cyclomatic limit is inclusive", async () => {
+  const head = { "app/a.ts": [fn("a", 1, 9, 15, 10, 1), fn("b", 10, 19, 16, 10, 1)] };
+  const r = await evaluate([added("app/a.ts")], head);
+  assert.deepEqual(r.violations, [msg("app/a.ts", 10, "b(): cyclomatic complexity 16, limit 15")]);
+  const ok = await evaluate([added("app/a.ts")], { "app/a.ts": [fn("a", 1, 9, 15, 10, 1)] });
+  assert.equal(ok.status, "pass");
+  assert.deepEqual(ok.violations, []);
+});
+
+test("AC-1.3 functions in added files and new functions in existing files have no base part", async () => {
+  const a = await evaluate([added("app/n.ts")], { "app/n.ts": [fn("big", 1, 30, 22)] });
+  assert.deepEqual(a.violations, [msg("app/n.ts", 1, "big(): cyclomatic complexity 22, limit 15")]);
+  const b = await evaluate(
+    [mod("app/m.ts", [5])],
+    { "app/m.ts": [fn("fresh", 4, 9, 18)] },
+    { "app/m.ts": [fn("old", 1, 3, 3)] },
+  );
+  assert.deepEqual(b.violations, [msg("app/m.ts", 4, "fresh(): cyclomatic complexity 18, limit 15")]);
+});
+
+test("AC-2.1 new function over the lines-of-code limit fails", async () => {
+  const r = await evaluate([mod("app/r.ts", [6])], { "app/r.ts": [fn("render", 5, 90, 2, 81, 1)] });
+  assert.equal(r.status, "fail");
+  assert.deepEqual(r.violations, [msg("app/r.ts", 5, "render(): lines of code 81, limit 80")]);
+});
+
+test("AC-2.2 nloc limit is inclusive and ignores the line span", async () => {
+  const r = await evaluate([added("app/r.ts")], { "app/r.ts": [fn("long", 1, 120, 1, 80, 0)] });
+  assert.equal(r.status, "pass");
+  assert.deepEqual(r.violations, []);
+});
+
+test("AC-3.1 new function over the parameter limit fails", async () => {
+  const r = await evaluate([added("app/b.ts")], { "app/b.ts": [fn("build", 3, 8, 1, 5, 7)] });
+  assert.equal(r.status, "fail");
+  assert.deepEqual(r.violations, [msg("app/b.ts", 3, "build(): parameter count 7, limit 6")]);
+});
+
+test("AC-3.2 parameter limit is inclusive and each metric yields its own violation", async () => {
+  const a = await evaluate([added("app/b.ts")], { "app/b.ts": [fn("six", 1, 5, 1, 5, 6)] });
+  assert.equal(a.status, "pass");
+  const b = await evaluate([added("app/b.ts")], { "app/b.ts": [fn("all", 2, 99, 16, 81, 7)] });
+  assert.deepEqual(b.violations, [
+    msg("app/b.ts", 2, "all(): cyclomatic complexity 16, limit 15"),
+    msg("app/b.ts", 2, "all(): lines of code 81, limit 80"),
+    msg("app/b.ts", 2, "all(): parameter count 7, limit 6"),
+  ]);
+});
+
+test("AC-4.1 modified function growing past the limit states the base value", async () => {
+  const base = { "app/h.ts": [fn("handle", 20, 60, 12, 70, 5)] };
+  const cases = [
+    [fn("handle", 20, 60, 17, 70, 5), "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)"],
+    [fn("handle", 20, 60, 12, 90, 5), "handle(): lines of code 90, limit 80 (70 on the base branch)"],
+    [fn("handle", 20, 60, 12, 70, 8), "handle(): parameter count 8, limit 6 (5 on the base branch)"],
+  ];
+  for (const [head, message] of cases) {
+    const r = await evaluate([mod("app/h.ts", [30])], { "app/h.ts": [head] }, base);
+    assert.equal(r.status, "fail");
+    assert.deepEqual(r.violations, [msg("app/h.ts", 20, message)]);
+  }
+});
+
+test("AC-4.2 base at the limit and head one higher is a violation, metrics are independent", async () => {
+  const r = await evaluate(
+    [mod("app/h.ts", [30])],
+    { "app/h.ts": [fn("handle", 20, 60, 16, 90, 2)] },
+    { "app/h.ts": [fn("handle", 20, 60, 15, 90, 2)] },
+  );
+  assert.deepEqual(r.violations, [msg("app/h.ts", 20, "handle(): cyclomatic complexity 16, limit 15 (15 on the base branch)")]);
+});
+
+test("AC-4.3 functions are matched by name, renames are new, duplicate names pair by order", async () => {
+  const a = await evaluate(
+    [mod("app/h.ts", [85])],
+    { "app/h.ts": [fn("handle", 80, 120, 17)] },
+    { "app/h.ts": [fn("handle", 10, 50, 12)] },
+  );
+  assert.deepEqual(a.violations, [msg("app/h.ts", 80, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
+  const b = await evaluate(
+    [mod("app/h.ts", [5])],
+    { "app/h.ts": [fn("renamed", 1, 20, 30)] },
+    { "app/h.ts": [fn("old", 1, 20, 30)] },
+  );
+  assert.deepEqual(b.violations, [msg("app/h.ts", 1, "renamed(): cyclomatic complexity 30, limit 15")]);
+  const c = await evaluate(
+    [mod("app/h.ts", [25])],
+    { "app/h.ts": [fn("(anonymous)", 1, 10, 5), fn("(anonymous)", 20, 30, 17)] },
+    { "app/h.ts": [fn("(anonymous)", 1, 10, 5), fn("(anonymous)", 20, 30, 5)] },
+  );
+  assert.deepEqual(c.violations, [msg("app/h.ts", 20, "(anonymous)(): cyclomatic complexity 17, limit 15 (5 on the base branch)")]);
+});
+
+test("AC-4.4 first and last line count as changed and renames use oldFile", async () => {
+  const head = { "app/h.ts": [fn("handle", 20, 60, 17)] };
+  for (const line of [20, 60]) {
+    const r = await evaluate([mod("app/h.ts", [line])], head);
+    assert.equal(r.violations.length, 1, `line ${line}`);
+  }
+  const r = await evaluate(
+    [{ file: "app/new.ts", status: "renamed", oldFile: "app/old.ts", lines: [12] }],
+    { "app/new.ts": [fn("handle", 10, 30, 17)] },
+    { "app/old.ts": [fn("handle", 10, 30, 12)] },
+  );
+  assert.deepEqual(r.violations, [msg("app/new.ts", 10, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
+});
+
+test("AC-5.1 an over-limit modified function that does not get worse passes", async () => {
+  const cases = [
+    [fn("f", 1, 50, 20, 10, 1), fn("f", 1, 50, 20, 10, 1)],
+    [fn("f", 1, 50, 18, 10, 1), fn("f", 1, 50, 20, 10, 1)],
+    [fn("f", 1, 50, 1, 100, 9), fn("f", 1, 50, 1, 100, 9)],
+  ];
+  for (const [head, base] of cases) {
+    const r = await evaluate([mod("app/h.ts", [10])], { "app/h.ts": [head] }, { "app/h.ts": [base] });
+    assert.equal(r.status, "pass");
+    assert.deepEqual(r.violations, []);
+  }
+});
+
+test("AC-5.2 not getting worse is judged per metric", async () => {
+  const r = await evaluate(
+    [mod("app/h.ts", [10])],
+    { "app/h.ts": [fn("f", 1, 50, 20, 85, 1)] },
+    { "app/h.ts": [fn("f", 1, 50, 20, 70, 1)] },
+  );
+  assert.deepEqual(r.violations, [msg("app/h.ts", 1, "f(): lines of code 85, limit 80 (70 on the base branch)")]);
+});
+
+test("AC-6.1 over-limit functions the change does not touch are ignored", async () => {
+  const legacy = fn("legacy", 10, 90, 40, 200, 9);
+  const head = { "app/l.ts": [legacy, fn("small", 95, 110)], "app/other.ts": [fn("ok", 1, 5)], "app/untouched.ts": [fn("huge", 1, 90, 50)] };
+  const base = { "app/l.ts": [legacy] };
+  for (const line of [100, 9, 91]) {
+    const changes = [mod("app/l.ts", [line]), mod("app/other.ts", [2])];
+    const r = await evaluate(changes, head, base);
+    assert.equal(r.status, "pass", `line ${line}`);
+    assert.deepEqual(r.violations, []);
+    assert.ok(r.summary.length > 0);
+  }
+});
+
+test("AC-6.2 only .ts/.tsx/.js/.mjs are measured and deleted files are skipped", async () => {
+  const big = [fn("big", 1, 9, 30)];
+  const names = ["README.md", "package.json", "app/gone.ts", "app/a.ts", "app/b.tsx", "app/c.js", "app/d.mjs"];
+  const head = Object.fromEntries(names.map((n) => [n, big]));
+  const changes = [
+    added("README.md"), added("package.json"), { file: "app/gone.ts", status: "deleted", lines: [1] },
+    added("app/a.ts"), added("app/b.tsx"), added("app/c.js"), added("app/d.mjs"),
+  ];
+  const r = await evaluate(changes, head);
+  assert.deepEqual(r.violations.map((v) => v.file), ["app/a.ts", "app/b.tsx", "app/c.js", "app/d.mjs"]);
+});
+
+test("AC-6.3 run() with no changes passes cleanly", async () => {
+  const { run } = await load();
+  const r = await run({ root: ROOT, mergeBase: "HEAD", limits: { complexity: LIMITS }, changes: [] });
+  assert.equal(r.id, "complexity");
+  assert.equal(r.title, TITLE);
+  assert.equal(r.status, "pass");
+  assert.ok(r.summary.length > 0);
+  assert.deepEqual(r.violations, []);
+});
+
+// ---- real git + real pinned lizard -------------------------------------------------
+
+function lizardAvailable() {
+  const candidates = [["lizard"], ["python3", "-m", "lizard"]];
+  if (process.env.QUALITY_LIZARD) candidates.unshift(process.env.QUALITY_LIZARD.split(" "));
+  return candidates.some((c) => spawnSync(c[0], [...c.slice(1), "--version"]).status === 0);
+}
+const SKIP = lizardAvailable() ? false : "pinned lizard (quality/requirements.txt) is not installed";
+
+function git(dir, args) {
+  const r = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  return r.stdout.trim();
+}
+function write(dir, file, content) {
+  const p = path.join(dir, file);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, content);
+}
+function commit(dir, message) {
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-qm", message]);
+}
+function repo(t) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "quality-complexity-")));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  git(dir, ["init", "-q", "-b", "main"]);
+  git(dir, ["config", "user.email", "t@example.invalid"]);
+  git(dir, ["config", "user.name", "T"]);
+  return dir;
+}
+const ifs = (n) => Array.from({ length: n }, (_, i) => `  if (x === ${i}) { y += ${i}; }`).join("\n");
+const handle = (n) => `function handle(x) {\n  let y = 0;\n${ifs(n)}\n  return y;\n}\n`;
+const longFn = (n) => `function longer() {\n  let a = 0;\n${Array.from({ length: n }, (_, i) => `  a += ${i};`).join("\n")}\n  return a;\n}\n`;
+
+async function runCheck(dir, base = "main") {
+  const { parseDiff } = await loadRunner();
+  const { run } = await load();
+  const mergeBase = git(dir, ["merge-base", base, "HEAD"]);
+  const diff = git(dir, ["diff", "-M", "--unified=0", "--no-color", mergeBase, "HEAD"]);
+  return run({ root: dir, mergeBase, limits: { complexity: LIMITS }, changes: parseDiff(diff) });
+}
+
+test("AC-7.1 base values come from lizard on git show of the merge base", { skip: SKIP }, async (t) => {
+  const dir = repo(t);
+  write(dir, "app/f.js", handle(11));
+  commit(dir, "base");
+  git(dir, ["checkout", "-q", "-b", "feature"]);
+  write(dir, "app/f.js", handle(16));
+  commit(dir, "grow");
+  git(dir, ["checkout", "-q", "main"]);
+  write(dir, "app/f.js", handle(24));
+  commit(dir, "main moves on");
+  git(dir, ["checkout", "-q", "feature"]);
+  const r = await runCheck(dir);
+  assert.equal(r.status, "fail");
+  assert.deepEqual(r.violations, [msg("app/f.js", 1, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
+  assert.equal(git(dir, ["status", "--porcelain"]), "");
+});
+
+test("AC-7.2 real metrics line up, including on a renamed file", { skip: SKIP }, async (t) => {
+  const dir = repo(t);
+  write(dir, "app/old.mjs", `function wide(a, b, c, d, e, f) {\n  return a;\n}\n${longFn(68)}`);
+  commit(dir, "base");
+  git(dir, ["checkout", "-q", "-b", "feature"]);
+  git(dir, ["mv", "app/old.mjs", "app/new.mjs"]);
+  write(dir, "app/new.mjs", `function wide(a, b, c, d, e, f, g) {\n  return a;\n}\n${longFn(83)}`);
+  commit(dir, "rename and grow");
+  const r = await runCheck(dir);
+  assert.equal(r.status, "fail");
+  const messages = r.violations.map((v) => `${v.file}: ${v.message}`);
+  assert.deepEqual(messages, [
+    "app/new.mjs: wide(): parameter count 7, limit 6 (6 on the base branch)",
+    "app/new.mjs: longer(): lines of code 85, limit 80 (70 on the base branch)",
+  ]);
+});
+
+test("AC-7.3 a function over the limit on base and unchanged in value passes", { skip: SKIP }, async (t) => {
+  const dir = repo(t);
+  write(dir, "app/f.js", handle(19));
+  commit(dir, "base");
+  git(dir, ["checkout", "-q", "-b", "feature"]);
+  write(dir, "app/f.js", handle(19).replace("  let y = 0;\n", "  let y = 0;\n  // note\n") + "function tiny() {\n  return 1;\n}\n");
+  commit(dir, "comment");
+  const r = await runCheck(dir);
+  assert.equal(r.status, "pass");
+  assert.deepEqual(r.violations, []);
+});
+
+test("AC-7.4 a missing lizard or unreadable base never passes silently", async (t) => {
+  const { run } = await load();
+  const dir = repo(t);
+  write(dir, "app/f.js", handle(1));
+  commit(dir, "base");
+  write(dir, "app/f.js", handle(2));
+  commit(dir, "change");
+  const changes = [mod("app/f.js", [3])];
+  const context = { root: dir, mergeBase: git(dir, ["rev-parse", "HEAD~1"]), limits: { complexity: LIMITS }, changes };
+  const savedPath = process.env.PATH;
+  const savedOverride = process.env.QUALITY_LIZARD;
+  process.env.PATH = path.join(dir, "nothing");
+  delete process.env.QUALITY_LIZARD;
+  try {
+    await assert.rejects(run(context), /lizard/i);
+  } finally {
+    process.env.PATH = savedPath;
+    if (savedOverride !== undefined) process.env.QUALITY_LIZARD = savedOverride;
+  }
+  if (SKIP) return;
+  await assert.rejects(run({ ...context, mergeBase: "0".repeat(40) }), /git show/);
+});
+
+test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", { skip: SKIP }, async (t) => {
+  const dir = repo(t);
+  fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
+  write(dir, "package.json", JSON.stringify({ scripts: { quality: "node quality/run.mjs" } }));
+  commit(dir, "base");
+  git(dir, ["checkout", "-q", "-b", "feature"]);
+  write(dir, "app/big.ts", `export function big(x: number) {\n  let y = 0;\n${ifs(16)}\n  return y;\n}\n`);
+  commit(dir, "add big");
+  const env = { ...process.env, QUALITY_BASE: "main" };
+  delete env.NODE_TEST_CONTEXT;
+  const r = spawnSync("npm", ["run", "quality", "--silent"], { cwd: dir, encoding: "utf8", env });
+  assert.notEqual(r.status, 0);
+  const report = JSON.parse(fs.readFileSync(path.join(dir, "quality-report.json"), "utf8"));
+  const entries = report.checks.filter((c) => c.id === "complexity");
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].status, "fail");
+  assert.equal(entries[0].violations[0].file, "app/big.ts");
+  assert.equal(entries[0].violations[0].line, 1);
+  assert.match(entries[0].violations[0].message, /cyclomatic complexity 17, limit 15/);
+  assert.ok(report.checks.every((c) => !/crashed/.test(c.summary)));
+});
