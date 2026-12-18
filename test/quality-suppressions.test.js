@@ -467,6 +467,22 @@ test("AC-3.13 NODE_OPTIONS after export before && is detected", (t) =>
 test("AC-3.13 NODE_OPTIONS after cross-env wrapper is detected", (t) =>
   expectNodeOptionsFail(t, `cross-env NODE_OPTIONS=--test-coverage-exclude=${HIDDEN} ${withFlag("")}`, HIDDEN));
 
+test("AC-3.13 a coverage flag inside sh -c is detected", (t) =>
+  expectNodeOptionsFail(t, `sh -c "node --test --experimental-test-coverage --test-coverage-exclude=src/hidden/**"`, HIDDEN));
+
+test("AC-3.13 a coverage flag inside bash -c is detected", (t) =>
+  expectNodeOptionsFail(t, `bash -c 'node --test --test-coverage-exclude=src/hidden/**'`, HIDDEN));
+
+test("AC-3.13 a coverage flag inside eval is detected", (t) =>
+  expectNodeOptionsFail(t, `eval "node --test --test-coverage-exclude=src/hidden/**"`, HIDDEN));
+
+test("AC-3.13 a coverage flag in an echoed shell string stays inert", async (t) => {
+  const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
+    write(d, "package.json", pkg({ test: withFlag(""), say: `echo "sh -c 'node --test --test-coverage-exclude=src/hidden/**'"` })),
+  );
+  assertPass(entry);
+});
+
 test("AC-3.12 an unrelated env assignment is untouched", async (t) => {
   const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
     write(d, "package.json", pkg({ test: `FOO=--test-coverage-exclude=x ${withFlag("")}` })),

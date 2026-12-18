@@ -162,20 +162,36 @@ function collectFlags(words, from, found) {
   }
 }
 
+// A shell string nested inside a word (`sh -c "…"`, `bash -c '…'`, `eval "…"`) is parsed again,
+// at most this many levels deep.
+const MAX_NESTING = 4;
+
+// Adds to `found` the coverage flags that the real commands of `script` receive.
+function scriptFlags(script, found, depth) {
+  for (const words of shellCommands(script)) {
+    const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
+    if (start !== -1 && INERT_COMMANDS.has(words[start])) continue;
+    for (const word of words) {
+      if (word.startsWith("NODE_OPTIONS=")) collectFlags(word.slice(13).split(/\s+/), 0, found);
+    }
+    if (start === -1) continue;
+    collectFlags(words, start + 1, found);
+    // A word holding a whole command line, handed to a shell or eval, is a script of its own.
+    // A quoted `--flag=value` word (a pattern with spaces) is a flag, already read above.
+    if (depth >= MAX_NESTING) continue;
+    for (const word of words.slice(start + 1)) {
+      if (/\s/.test(word) && !word.startsWith("--")) scriptFlags(word, found, depth + 1);
+    }
+  }
+}
+
 // Returns Map<script name, Set<"kind\0pattern">> of flags that real commands receive.
 function coverageFlags(pkg) {
   const scripts = new Map();
   for (const [name, script] of Object.entries(pkg?.scripts ?? {})) {
     if (typeof script !== "string") continue;
     const found = new Set();
-    for (const words of shellCommands(script)) {
-      const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
-      if (start !== -1 && INERT_COMMANDS.has(words[start])) continue;
-      for (const word of words) {
-        if (word.startsWith("NODE_OPTIONS=")) collectFlags(word.slice(13).split(/\s+/), 0, found);
-      }
-      if (start !== -1) collectFlags(words, start + 1, found);
-    }
+    scriptFlags(script, found, 0);
     scripts.set(name, found);
   }
   return scripts;
