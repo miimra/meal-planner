@@ -124,9 +124,22 @@ test("AC-4.3 functions are matched by name, renames are new, duplicate names pai
   const c = await evaluate(
     [mod("app/h.ts", [25])],
     { "app/h.ts": [fn("(anonymous)", 1, 10, 5), fn("(anonymous)", 20, 30, 17)] },
-    { "app/h.ts": [fn("(anonymous)", 1, 10, 5), fn("(anonymous)", 20, 30, 5)] },
+    { "app/h.ts": [fn("(anonymous)", 1, 10, 9), fn("(anonymous)", 20, 30, 5)] },
   );
   assert.deepEqual(c.violations, [msg("app/h.ts", 20, "(anonymous)(): cyclomatic complexity 17, limit 15 (5 on the base branch)")]);
+  // lizard may list a nested function before its enclosing one: pair by start line, not input order
+  const d = await evaluate(
+    [mod("app/h.ts", [51])],
+    { "app/h.ts": [fn("cb", 30, 60, 17), fn("cb", 1, 100, 20)] },
+    { "app/h.ts": [fn("cb", 2, 5, 16), fn("cb", 1, 90, 20)] },
+  );
+  assert.deepEqual(d.violations, [msg("app/h.ts", 30, "cb(): cyclomatic complexity 17, limit 15 (16 on the base branch)")]);
+  const e = await evaluate(
+    [mod("app/h.ts", [3, 51])],
+    { "app/h.ts": [fn("cb", 30, 60, 17), fn("cb", 1, 100, 20)] },
+    { "app/h.ts": [fn("cb", 30, 60, 17), fn("cb", 1, 90, 20)] },
+  );
+  assert.deepEqual(e.violations, []);
 });
 
 test("AC-4.4 first and last line count as changed and renames use oldFile", async () => {
@@ -176,6 +189,17 @@ test("AC-6.1 over-limit functions the change does not touch are ignored", async 
     assert.deepEqual(r.violations, []);
     assert.ok(r.summary.length > 0);
   }
+});
+
+test("AC-6.1 a function whose range holds no changed line is not counted even when it would violate", async () => {
+  // no base counterpart: if the range guard were missing, 'legacy' would be flagged as new
+  const head = { "app/l.ts": [fn("legacy", 10, 90, 40, 200, 9), fn("small", 95, 110)] };
+  for (const line of [100, 9, 91]) {
+    const r = await evaluate([mod("app/l.ts", [line])], head);
+    assert.deepEqual(r.violations, [], `line ${line}`);
+  }
+  const r = await evaluate([mod("app/l.ts", [90])], head);
+  assert.equal(r.violations.length, 3);
 });
 
 test("AC-6.2 only .ts/.tsx/.js/.mjs are measured and deleted files are skipped", async () => {
@@ -289,18 +313,27 @@ test("AC-7.3 a function over the limit on base and unchanged in value passes", {
   assert.deepEqual(r.violations, []);
 });
 
-test("AC-7.4 a missing lizard or unreadable base never passes silently", async (t) => {
-  const { run } = await load();
+function failureRepo(t) {
   const dir = repo(t);
   write(dir, "app/f.js", handle(1));
   commit(dir, "base");
   write(dir, "app/f.js", handle(2));
   commit(dir, "change");
-  const changes = [mod("app/f.js", [3])];
-  const context = { root: dir, mergeBase: git(dir, ["rev-parse", "HEAD~1"]), limits: { complexity: LIMITS }, changes };
+  const context = {
+    root: dir,
+    mergeBase: git(dir, ["rev-parse", "HEAD~1"]),
+    limits: { complexity: LIMITS },
+    changes: [mod("app/f.js", [3])],
+  };
+  return context;
+}
+
+test("AC-7.4 a missing lizard never passes silently", async (t) => {
+  const { run } = await load();
+  const context = failureRepo(t);
   const savedPath = process.env.PATH;
   const savedOverride = process.env.QUALITY_LIZARD;
-  process.env.PATH = path.join(dir, "nothing");
+  process.env.PATH = path.join(context.root, "nothing");
   delete process.env.QUALITY_LIZARD;
   try {
     await assert.rejects(run(context), /lizard/i);
@@ -308,7 +341,11 @@ test("AC-7.4 a missing lizard or unreadable base never passes silently", async (
     process.env.PATH = savedPath;
     if (savedOverride !== undefined) process.env.QUALITY_LIZARD = savedOverride;
   }
-  if (SKIP) return;
+});
+
+test("AC-7.4 an unreadable base file never passes silently", { skip: SKIP }, async (t) => {
+  const { run } = await load();
+  const context = failureRepo(t);
   await assert.rejects(run({ ...context, mergeBase: "0".repeat(40) }), /git show/);
 });
 
@@ -316,6 +353,8 @@ test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", {
   const dir = repo(t);
   fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
   write(dir, "package.json", JSON.stringify({ scripts: { quality: "node quality/run.mjs" } }));
+  // passing coverage report so the coverage check cannot be what makes the CLI exit non-zero
+  write(dir, "lcov.info", "SF:app/big.ts\nDA:1,1\nDA:2,1\nend_of_record\n");
   commit(dir, "base");
   git(dir, ["checkout", "-q", "-b", "feature"]);
   write(dir, "app/big.ts", `export function big(x: number) {\n  let y = 0;\n${ifs(16)}\n  return y;\n}\n`);
@@ -323,7 +362,7 @@ test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", {
   const env = { ...process.env, QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
   const r = spawnSync("npm", ["run", "quality", "--silent"], { cwd: dir, encoding: "utf8", env });
-  assert.notEqual(r.status, 0);
+  assert.equal(r.status, 1, r.stderr);
   const report = JSON.parse(fs.readFileSync(path.join(dir, "quality-report.json"), "utf8"));
   const entries = report.checks.filter((c) => c.id === "complexity");
   assert.equal(entries.length, 1);
@@ -332,4 +371,5 @@ test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", {
   assert.equal(entries[0].violations[0].line, 1);
   assert.match(entries[0].violations[0].message, /cyclomatic complexity 17, limit 15/);
   assert.ok(report.checks.every((c) => !/crashed/.test(c.summary)));
+  assert.deepEqual(report.checks.filter((c) => c.status === "fail").map((c) => c.id), ["complexity"]);
 });

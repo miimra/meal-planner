@@ -29,15 +29,16 @@ function byName(functions) {
 }
 
 // Pair each head function with the base function of the same name and the same
-// order of appearance among functions sharing that name.
+// rank by source start line among functions sharing that name (lizard may list a
+// nested function before the one enclosing it, so its output order is not usable).
 function pairWithBase(headFunctions, baseFunctions) {
   const baseGroups = byName(baseFunctions);
-  const seen = new Map();
-  return headFunctions.map((fn) => {
-    const index = seen.get(fn.name) || 0;
-    seen.set(fn.name, index + 1);
-    return { fn, base: (baseGroups.get(fn.name) || [])[index] };
-  });
+  for (const group of baseGroups.values()) group.sort((a, b) => a.startLine - b.startLine);
+  const rank = new Map();
+  for (const group of byName(headFunctions).values()) {
+    group.sort((a, b) => a.startLine - b.startLine).forEach((fn, i) => rank.set(fn, i));
+  }
+  return headFunctions.map((fn) => ({ fn, base: (baseGroups.get(fn.name) || [])[rank.get(fn)] }));
 }
 
 function isChanged(change, fn) {
