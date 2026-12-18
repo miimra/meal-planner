@@ -278,7 +278,7 @@ test("AC-7 parseLizardCsv maps the 11 --csv columns, quoted commas, CRLF, blanks
   assert.deepEqual(parseLizardCsv(""), []);
 });
 
-// A stand-in analyzer executable (QUALITY_LIZARD): one function `handle` per file whose
+// A stand-in analyzer executable (QUALITY_LIZARD): one function `handle` spanning the file whose
 // CCN is 1 + the number of `if` occurrences. run() and git are real.
 function stubLizard(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quality-stub-"));
@@ -292,7 +292,8 @@ function stubLizard(t) {
     "if (a.includes('--fail')) { console.error('boom'); process.exit(3); }",
     "const text = fs.readFileSync(a[a.length - 1], 'utf8');",
     "const ccn = 1 + (text.match(/if/g) || []).length;",
-    "console.log(`5,${ccn},9,1,5,\"handle@1-5@f\",\"f\",\"handle\",\"handle( x )\",1,5`);",
+    "const end = text.split('\\n').length;",
+    "console.log(`5,${ccn},9,1,${end},\"handle@1-${end}@f\",\"f\",\"handle\",\"handle( x )\",1,${end}`);",
     "",
   ].join("\n"));
   fs.chmodSync(file, 0o755);
@@ -414,7 +415,9 @@ async function runCheck(dir, base = "main") {
   return run({ root: dir, mergeBase, limits: { complexity: LIMITS }, changes: parseDiff(diff) });
 }
 
-test("AC-7.1 base values come from lizard on git show of the merge base", async (t) => {
+// Repos shared by the real-lizard tests and the stand-in analyzer tests: the stand-in reports
+// the same numbers for these single-function files, so the assertions run on every CI job.
+function growthRepo(t) {
   const dir = repo(t);
   write(dir, "app/f.js", handle(11));
   commit(dir, "base");
@@ -425,11 +428,24 @@ test("AC-7.1 base values come from lizard on git show of the merge base", async 
   write(dir, "app/f.js", handle(24));
   commit(dir, "main moves on");
   git(dir, ["checkout", "-q", "feature"]);
-  if (lizardMissing(t)) return;
+  return dir;
+}
+async function assertGrowth(dir) {
   const r = await runCheck(dir);
   assert.equal(r.status, "fail");
   assert.deepEqual(r.violations, [msg("app/f.js", 1, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
   assert.equal(git(dir, ["status", "--porcelain"]), "");
+}
+
+test("AC-7.1 base values come from lizard on git show of the merge base", async (t) => {
+  const dir = growthRepo(t);
+  if (lizardMissing(t)) return;
+  await assertGrowth(dir);
+});
+
+test("AC-7 growth against the merge base is reported with a stand-in analyzer", async (t) => {
+  const dir = growthRepo(t);
+  await withLizard(stubLizard(t), () => assertGrowth(dir));
 });
 
 test("AC-7.2 real metrics line up, including on a renamed file", async (t) => {
@@ -450,17 +466,29 @@ test("AC-7.2 real metrics line up, including on a renamed file", async (t) => {
   ]);
 });
 
-test("AC-7.3 a function over the limit on base and unchanged in value passes", async (t) => {
+function unchangedRepo(t) {
   const dir = repo(t);
   write(dir, "app/f.js", handle(19));
   commit(dir, "base");
   git(dir, ["checkout", "-q", "-b", "feature"]);
   write(dir, "app/f.js", handle(19).replace("  let y = 0;\n", "  let y = 0;\n  // note\n") + "function tiny() {\n  return 1;\n}\n");
   commit(dir, "comment");
-  if (lizardMissing(t)) return;
+  return dir;
+}
+async function assertUnchanged(dir) {
   const r = await runCheck(dir);
-  assert.equal(r.status, "pass");
-  assert.deepEqual(r.violations, []);
+  assert.deepEqual([r.status, r.violations], ["pass", []]);
+}
+
+test("AC-7.3 a function over the limit on base and unchanged in value passes", async (t) => {
+  const dir = unchangedRepo(t);
+  if (lizardMissing(t)) return;
+  await assertUnchanged(dir);
+});
+
+test("AC-7 an over-limit function that does not grow passes with a stand-in analyzer", async (t) => {
+  const dir = unchangedRepo(t);
+  await withLizard(stubLizard(t), () => assertUnchanged(dir));
 });
 
 function failureRepo(t) {
@@ -496,11 +524,12 @@ test("AC-7.4 a missing lizard never passes silently", async (t) => {
 test("AC-7.4 an unreadable base file never passes silently", async (t) => {
   const { run } = await load();
   const context = failureRepo(t);
-  if (lizardMissing(t)) return;
-  await assert.rejects(run({ ...context, mergeBase: "0".repeat(40) }), /git show/);
+  const bogus = { ...context, mergeBase: "0".repeat(40) };
+  // the base read fails in git whichever analyzer is installed
+  await withLizard(SKIP ? stubLizard(t) : process.env.QUALITY_LIZARD || "lizard", () => assert.rejects(run(bogus), /git show/));
 });
 
-test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", async (t) => {
+function bigRepo(t) {
   const dir = repo(t);
   fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
   write(dir, "package.json", JSON.stringify({ scripts: { quality: "node quality/run.mjs" } }));
@@ -510,9 +539,12 @@ test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", a
   git(dir, ["checkout", "-q", "-b", "feature"]);
   write(dir, "app/big.ts", `export function big(x: number) {\n  let y = 0;\n${ifs(16)}\n  return y;\n}\n`);
   commit(dir, "add big");
+  return dir;
+}
+function assertCli(dir, lizard) {
   const env = { ...process.env, QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
-  if (lizardMissing(t)) return;
+  if (lizard) env.QUALITY_LIZARD = lizard;
   const r = spawnSync("npm", ["run", "quality", "--silent"], { cwd: dir, encoding: "utf8", env });
   assert.equal(r.status, 1, r.stderr);
   const report = JSON.parse(fs.readFileSync(path.join(dir, "quality-report.json"), "utf8"));
@@ -524,4 +556,15 @@ test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", a
   assert.match(entries[0].violations[0].message, /cyclomatic complexity 17, limit 15/);
   assert.ok(report.checks.every((c) => !/crashed/.test(c.summary)));
   assert.deepEqual(report.checks.filter((c) => c.status === "fail").map((c) => c.id), ["complexity"]);
+}
+
+test("AC-1.4 npm run quality reports the complexity entry and exits non-zero", async (t) => {
+  const dir = bigRepo(t);
+  if (lizardMissing(t)) return;
+  assertCli(dir);
+});
+
+test("AC-1 npm run quality reports the complexity entry with a stand-in analyzer", async (t) => {
+  const dir = bigRepo(t);
+  assertCli(dir, stubLizard(t));
 });
