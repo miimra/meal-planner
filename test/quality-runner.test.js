@@ -143,6 +143,16 @@ test("AC-1.5 a throwing check is never success", (t) => {
   assert.notEqual(broken?.status, "pass");
 });
 
+test("AC-1.5 a check returning no entry becomes one failed entry", (t) => {
+  const dir = fixture(t, { checks: { "bad.mjs": `export function run() {}\n`, "ok.mjs": checkModule(passing("ok")) } });
+  const r = run(dir);
+  assert.notEqual(r.status, 0);
+  const { checks } = report(dir);
+  assert.equal(checks.length, 2);
+  assert.ok(checks.every((c) => c && typeof c.id === "string" && Array.isArray(c.violations)));
+  assert.equal(checks.find((c) => c.id === "bad").status, "fail");
+});
+
 test("AC-2.1 all passing exits 0", (t) => {
   const asyncMod = `export async function run() { return ${JSON.stringify(passing("two"))}; }\n`;
   const one = { ...passing("one"), summary: "something" };

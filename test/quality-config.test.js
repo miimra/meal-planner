@@ -59,7 +59,8 @@ test("AC-8.1 AGENTS.md documents the pre-push routine", () => {
   assert.match(text, /push/);
   assert.match(text, /quality-report\.json[\s\S]{0,40}result/);
   assert.match(text, /<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->/);
-  const original = spawnSync("git", ["show", "HEAD:AGENTS.md"], { cwd: ROOT, encoding: "utf8" }).stdout;
-  const block = (s) => /<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->/.exec(s)[0];
-  assert.equal(block(text), block(original));
+  // sha256 of the block as it is on main; fails if the block is edited.
+  const block = /<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->/.exec(text)[0];
+  const hash = require("node:crypto").createHash("sha256").update(block).digest("hex");
+  assert.equal(hash, "2fbfa7b274e091643f266d9941fa7f6d72b9f16812e94aad69aa8971cd0a7640");
 });

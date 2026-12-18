@@ -67,6 +67,16 @@ function collectContext() {
   return { root, baseRef, mergeBase, limits, changes: parseDiff(diff) };
 }
 
+function validateEntry(entry) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) return "run() must return an object";
+  for (const key of ["id", "title", "summary"]) {
+    if (typeof entry[key] !== "string") return `${key} must be a string`;
+  }
+  if (entry.status !== "pass" && entry.status !== "fail") return "status must be 'pass' or 'fail'";
+  if (!Array.isArray(entry.violations)) return "violations must be an array";
+  return null;
+}
+
 async function main() {
   rmSync(reportPath, { force: true });
   const context = collectContext();
@@ -78,6 +88,8 @@ async function main() {
     try {
       const module = await import(pathToFileURL(path.join(checksDir, name)).href);
       const entry = await module.run(context);
+      const problem = validateEntry(entry);
+      if (problem) throw new Error(`invalid check entry: ${problem}`);
       checks.push(entry);
       if (entry.status !== "pass") failed = true;
     } catch (error) {
