@@ -3,7 +3,7 @@
 // coverage or tsconfig excludes. Marker names are assembled from fragments so
 // this file never contains a literal marker itself.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 
 const j = (...parts) => parts.join("");
@@ -34,9 +34,18 @@ function gitShow(root, rev, file) {
   return result.status === 0 ? result.stdout : null;
 }
 
-function readHead(root, file) {
+// Reads a changed entry without following links: a symlink yields its link
+// text (what git tracks), and anything that is not a file or link yields null.
+function readEntry(root, file) {
   const full = path.join(root, file);
-  return existsSync(full) ? readFileSync(full, "utf8") : null;
+  let stat;
+  try {
+    stat = lstatSync(full);
+  } catch {
+    return null;
+  }
+  if (stat.isSymbolicLink()) return { text: readlinkSync(full), symlink: true };
+  return stat.isFile() ? { text: readFileSync(full, "utf8"), symlink: false } : null;
 }
 
 // Removes comments and trailing commas outside of string literals.
@@ -61,11 +70,11 @@ function stripJsonc(text) {
       i += 1;
     }
   }
-  return out.replace(/,(\s*[}\]])/g, "$1");
+  // Trailing commas are dropped only where they are syntax, never inside strings.
+  return out.replace(/("(?:[^"\\]|\\.)*")|,(\s*[}\]])/g, (match, str, close) => str ?? close);
 }
 
 function parseJson(text) {
-  if (text === null) return null;
   try {
     return JSON.parse(text);
   } catch {
@@ -73,11 +82,20 @@ function parseJson(text) {
   }
 }
 
+// The base side only supplies what was already allowed; if it cannot be read, nothing was.
+function parseBase(text) {
+  try {
+    return text === null ? null : parseJson(text);
+  } catch {
+    return null;
+  }
+}
+
 function scanMarkers(root, change, violations) {
   if (change.status === "deleted" || !change.lines.length) return;
-  const text = readHead(root, change.file);
-  if (text === null) return;
-  const fileLines = text.split("\n");
+  const entry = readEntry(root, change.file);
+  if (entry === null) return;
+  const fileLines = entry.text.split("\n");
   for (const lineNo of change.lines) {
     const content = fileLines[lineNo - 1];
     if (content === undefined) continue;
@@ -86,40 +104,69 @@ function scanMarkers(root, change, violations) {
   }
 }
 
-const COVERAGE_FLAG = /--test-coverage-(exclude|include)(?:=|\s+)("[^"]*"|'[^']*'|\S+)/g;
-
-function coverageFlags(pkg) {
-  const counts = new Map();
-  for (const script of Object.values(pkg?.scripts ?? {})) {
-    if (typeof script !== "string") continue;
-    for (const match of script.matchAll(COVERAGE_FLAG)) {
-      const key = `${match[1]}\u0000${match[2].replace(/^(["'])(.*)\1$/, "$2")}`;
-      counts.set(key, (counts.get(key) ?? 0) + 1);
+// Splits a shell command into words, keeping quoted text together.
+function shellWords(script) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  for (const ch of script) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else word += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+      word ??= "";
+    } else if (/[\s;&|]/.test(ch)) {
+      if (word !== null) words.push(word);
+      word = null;
+    } else {
+      word = (word ?? "") + ch;
     }
   }
-  return counts;
+  if (word !== null) words.push(word);
+  return words;
 }
 
-function checkPackage(context, change, violations) {
-  const headText = readHead(context.root, change.file);
-  if (headText === null) return;
-  const base = parseJson(gitShow(context.root, context.mergeBase, change.oldFile ?? change.file));
-  const before = coverageFlags(base);
-  for (const [key, count] of coverageFlags(parseJson(headText))) {
-    if (count <= (before.get(key) ?? 0)) continue;
-    const [kind, pattern] = key.split("\u0000");
-    violations.push({ file: change.file, message: `Coverage ${kind} pattern "${pattern}" added to package.json scripts` });
+const COVERAGE_FLAG = /^--test-coverage-(exclude|include)(?:=([\s\S]*))?$/;
+
+// Returns Map<script name, Map<"kind\0pattern", occurrences>>.
+function coverageFlags(pkg) {
+  const scripts = new Map();
+  for (const [name, script] of Object.entries(pkg?.scripts ?? {})) {
+    if (typeof script !== "string") continue;
+    const counts = new Map();
+    const words = shellWords(script);
+    for (let i = 0; i < words.length; i += 1) {
+      const match = COVERAGE_FLAG.exec(words[i]);
+      if (!match) continue;
+      const pattern = match[2] ?? words[(i += 1)];
+      if (pattern === undefined) continue;
+      const key = `${match[1]}\u0000${pattern}`;
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    scripts.set(name, counts);
+  }
+  return scripts;
+}
+
+function checkPackage(context, change, entry, violations) {
+  const base = coverageFlags(parseBase(gitShow(context.root, context.mergeBase, change.oldFile ?? change.file)));
+  for (const [name, flags] of coverageFlags(parseJson(entry.text))) {
+    const before = base.get(name);
+    for (const [key, count] of flags) {
+      if (count <= (before?.get(key) ?? 0)) continue;
+      const [kind, pattern] = key.split("\u0000");
+      violations.push({ file: change.file, message: `Coverage ${kind} pattern "${pattern}" added to package.json script "${name}"` });
+    }
   }
 }
 
-function checkTsconfig(context, change, violations) {
-  const headText = readHead(context.root, change.file);
-  if (headText === null) return;
-  const base = parseJson(gitShow(context.root, context.mergeBase, change.oldFile ?? change.file));
+function checkTsconfig(context, change, entry, violations) {
+  const base = parseBase(gitShow(context.root, context.mergeBase, change.oldFile ?? change.file));
   const known = new Set(Array.isArray(base?.exclude) ? base.exclude : []);
-  const head = parseJson(headText);
-  for (const entry of Array.isArray(head?.exclude) ? head.exclude : []) {
-    if (!known.has(entry)) violations.push({ file: change.file, message: `tsconfig exclude entry "${entry}" added` });
+  const head = parseJson(entry.text);
+  for (const item of Array.isArray(head?.exclude) ? head.exclude : []) {
+    if (!known.has(item)) violations.push({ file: change.file, message: `tsconfig exclude entry "${item}" added` });
   }
 }
 
@@ -128,10 +175,11 @@ export async function run(context) {
   for (const change of context.changes) {
     if (change.status === "deleted") continue;
     scanMarkers(context.root, change, violations);
-    const name = path.posix.basename(change.file);
+    const entry = readEntry(context.root, change.file);
+    if (entry === null || entry.symlink) continue;
     try {
-      if (change.file === "package.json") checkPackage(context, change, violations);
-      else if (/^tsconfig.*\.json$/.test(name)) checkTsconfig(context, change, violations);
+      if (change.file === "package.json") checkPackage(context, change, entry, violations);
+      else if (change.file === "tsconfig.json") checkTsconfig(context, change, entry, violations);
     } catch (error) {
       violations.push({ file: change.file, message: `Cannot parse ${change.file}: ${error.message}` });
     }

@@ -45,9 +45,21 @@ const tsconfig = (exclude) => JSON.stringify(exclude === undefined ? { compilerO
 const pkg = (scripts, extra = {}) => JSON.stringify({ name: "x", version: "0.1.0", scripts, ...extra }, null, 2) + "\n";
 const TEST_SCRIPT = REAL_PKG.scripts.test;
 
+const FIXTURES = path.join(ROOT, "quality/fixtures/suppressions");
+const fixture = (name) => fs.readFileSync(path.join(FIXTURES, name), "utf8");
+
+// The runner is imported from a copy, as the runner tests do, so this file
+// does not pull the whole runner into the repository's own coverage totals.
+let runnerCopy;
 async function load() {
   const { run } = await import(pathToFileURL(path.join(ROOT, "quality/checks/suppressions.mjs")).href);
-  const { parseDiff } = await import(pathToFileURL(path.join(ROOT, "quality/run.mjs")).href);
+  if (!runnerCopy) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "suppressions-runner-copy-"));
+    process.on("exit", () => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.copyFileSync(path.join(ROOT, "quality/run.mjs"), path.join(dir, "run.mjs"));
+    runnerCopy = import(pathToFileURL(path.join(dir, "run.mjs")).href);
+  }
+  const { parseDiff } = await runnerCopy;
   return { run, parseDiff };
 }
 
@@ -79,8 +91,9 @@ function assertPass(entry) {
 
 for (const marker of MARKERS) {
   test(`AC-1.1 marker ${marker} on a changed line fails`, async (t) => {
-    const entry = await scenario(t, { "src/a.ts": text(clean(5)) }, (d) => {
-      const l = clean(5);
+    const cleanLines = fixture("clean.ts").trimEnd().split("\n");
+    const entry = await scenario(t, { "src/a.ts": text(cleanLines) }, (d) => {
+      const l = [...cleanLines];
       l[2] = "const x = 1; " + marker;
       write(d, "src/a.ts", text(l));
     });
@@ -134,7 +147,9 @@ test("AC-1.4 deleted file with a marker passes", async (t) => {
 
 test("AC-1.5 the check, its test and fixtures do not flag themselves", async () => {
   const { run } = await load();
-  const files = ["quality/checks/suppressions.mjs", "test/quality-suppressions.test.js"];
+  const fixtures = fs.readdirSync(FIXTURES).map((name) => `quality/fixtures/suppressions/${name}`);
+  assert.ok(fixtures.length > 0);
+  const files = ["quality/checks/suppressions.mjs", "test/quality-suppressions.test.js", ...fixtures];
   const changes = files.map((file) => {
     const n = fs.readFileSync(path.join(ROOT, file), "utf8").split("\n").length;
     return { file, status: "added", lines: Array.from({ length: n }, (_, i) => i + 1) };
@@ -149,6 +164,8 @@ test("AC-1.6 runner discovers the module and fails on a new marker", (t) => {
   fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
   write(dir, "package.json", pkg({ quality: REAL_PKG.scripts.quality }));
   write(dir, "src/file.ts", text(clean(4)));
+  // Input for the unchanged coverage check, so only suppressions can fail.
+  write(dir, "lcov.info", "SF:src/file.ts\nDA:1,1\nend_of_record\n");
   git(dir, ["init", "-q", "-b", "main"]);
   git(dir, ["config", "user.email", "t@example.invalid"]);
   git(dir, ["config", "user.name", "T"]);
@@ -165,8 +182,8 @@ test("AC-1.6 runner discovers the module and fails on a new marker", (t) => {
   const r = spawnSync("npm", ["run", "quality", "--silent"], { cwd: dir, encoding: "utf8", env });
   assert.equal(r.status, 1, `${r.signal} ${r.error} ${r.stderr}`);
   const report = JSON.parse(fs.readFileSync(path.join(dir, "quality-report.json"), "utf8"));
+  assert.deepEqual(report.checks.filter((c) => c.status === "fail").map((c) => c.id), ["suppressions"]);
   const entry = report.checks.find((c) => c.id === "suppressions");
-  assert.equal(entry.status, "fail");
   assert.equal(entry.violations.length, 1);
   assert.equal(entry.violations[0].file, "src/file.ts");
   assert.equal(entry.violations[0].line, 2);
@@ -308,4 +325,66 @@ test("AC-4.5 unterminated block comment and unparsable files give a Cannot parse
   assert.equal(entry.status, "fail");
   assert.deepEqual(entry.violations.map((v) => v.file).sort(), ["package.json", "tsconfig.json"]);
   assert.ok(entry.violations.every((v) => v.message.startsWith("Cannot parse")));
+});
+
+test("AC-4.6 trailing-comma removal leaves quoted values alone", async (t) => {
+  const base = tsconfig(["keep,]", "remove-me"]);
+  const same = await scenario(t, { "tsconfig.json": base }, (d) => write(d, "tsconfig.json", "// c\n" + tsconfig(["keep,]"])));
+  assertPass(same);
+  const added = await scenario(t, { "tsconfig.json": base }, (d) => write(d, "tsconfig.json", fixture("tsconfig-commented.jsonc")));
+  assert.equal(added.status, "fail");
+  assert.deepEqual(added.violations.map((v) => v.message), ['tsconfig exclude entry "new,]" added']);
+});
+
+test("AC-3.5 a pattern moved between scripts is caught in the script that gains it", async (t) => {
+  const entry = await scenario(
+    t,
+    { "package.json": pkg({ test: TEST_SCRIPT, cov: "node --test --test-coverage-exclude=src/**" }) },
+    (d) => write(d, "package.json", pkg({ test: withFlag("--test-coverage-exclude=src/**"), cov: "node --test" })),
+  );
+  assert.equal(entry.status, "fail");
+  assert.equal(entry.violations.length, 1);
+  assert.ok(entry.violations[0].message.includes("src/**") && entry.violations[0].message.includes('"test"'));
+});
+
+test("AC-3.6 flags are read as whole shell words", async (t) => {
+  const scripts = JSON.parse(fixture("scripts-quoted.json"));
+  const entry = await scenario(t, { "package.json": pkg({ test: TEST_SCRIPT }) }, (d) => write(d, "package.json", pkg(scripts)));
+  assert.equal(entry.status, "fail");
+  assert.deepEqual(entry.violations.map((v) => v.message).sort(), [
+    'Coverage exclude pattern "src/old files/**" added to package.json script "test"',
+    'Coverage include pattern "lib/a b/**" added to package.json script "single"',
+  ]);
+  const dangling = await scenario(t, { "package.json": pkg({ test: TEST_SCRIPT }) }, (d) =>
+    write(d, "package.json", pkg({ test: "node --test --test-coverage-exclude" })),
+  );
+  assertPass(dangling);
+});
+
+test("AC-1.7 symlinks are scanned by link text and never followed", async (t) => {
+  const marked = clean(3);
+  marked[0] = "// " + TS_IGNORE;
+  const entry = await scenario(t, { "src/existing.ts": text(marked) }, (d) => {
+    fs.symlinkSync("src/existing.ts", path.join(d, "alias.ts"));
+    fs.symlinkSync("src", path.join(d, "dirlink"));
+    fs.symlinkSync("../package.json", path.join(d, "tsconfig.json"));
+  });
+  assertPass(entry);
+});
+
+test("AC-1.8 a submodule-like directory entry does not crash the check", async () => {
+  const { run } = await load();
+  const entry = await run({ root: ROOT, mergeBase: "HEAD", changes: [{ file: "quality", status: "added", lines: [1] }, { file: "no/such/file.ts", status: "added", lines: [1] }] });
+  assertPass(entry);
+});
+
+test("AC-4.7 only tsconfig.json is compared, not other tsconfig-prefixed json", async (t) => {
+  const entry = await scenario(t, { "readme.md": "x\n" }, (d) => write(d, "data/tsconfiguration.json", '{"exclude":["old"]}\n'));
+  assertPass(entry);
+});
+
+test("AC-3.7 an unparsable base package.json counts as allowing nothing", async (t) => {
+  const entry = await scenario(t, { "package.json": "{ broken" }, (d) => write(d, "package.json", pkg({ test: withFlag("--test-coverage-exclude=x/**") })));
+  assert.equal(entry.status, "fail");
+  assert.ok(entry.violations.some((v) => v.message.includes("x/**")));
 });
