@@ -162,6 +162,9 @@ test("AC-1.6 runner discovers the module and fails on a new marker", (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "suppressions-runner-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
+  // the architecture check resolves its rule file and dependency-cruiser from the copied repo
+  fs.copyFileSync(path.join(ROOT, ".dependency-cruiser.cjs"), path.join(dir, ".dependency-cruiser.cjs"));
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "dir");
   write(dir, "package.json", pkg({ quality: REAL_PKG.scripts.quality }));
   write(dir, "src/file.ts", text(clean(4)));
   // Input for the unchanged coverage check, so only suppressions can fail.
