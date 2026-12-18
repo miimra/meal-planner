@@ -46,3 +46,8 @@ next-env.d.ts
 
 # local deploy overrides
 .deploy.env
+
+# quality gate (generated)
+/lcov.info
+/quality-report.json
+/quality-baseline/
