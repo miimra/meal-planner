@@ -44,22 +44,26 @@ jobs:
           name: coverage-baseline
           path: lcov.info
       - uses: actions/setup-python@v5.6.0
+        if: ${{ !cancelled() }}
         with:
-          python-version: "3.12"
-      - run: python -m pip install -r quality/requirements.txt
+          python-version: "3.12.11"
+      - if: ${{ !cancelled() }}
+        run: python -m pip install -r quality/requirements.txt
       - name: Download coverage baseline
-        if: github.event_name == 'pull_request'
+        if: ${{ github.event_name == 'pull_request' && !cancelled() }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_id="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pull-request.yml --branch main --event push --status success --limit 1 --json databaseId --jq '.[0].databaseId')"
-          if [ -z "$run_id" ] || [ "$run_id" = "null" ]; then
-            echo "No successful main run yet; continuing without coverage-baseline"
-            exit 0
-          fi
-          gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name coverage-baseline --dir quality-baseline || echo "No coverage-baseline artifact; continuing without it"
-      - run: npm run quality
+          run_ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pull-request.yml --branch main --event push --status success --limit 30 --json databaseId --jq '.[].databaseId' || true)"
+          for run_id in $run_ids; do
+            if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name coverage-baseline --dir quality-baseline; then
+              exit 0
+            fi
+          done
+          echo "No coverage-baseline artifact on a successful main run; continuing without it"
+      - if: ${{ !cancelled() }}
+        run: npm run quality
       - name: Upload quality report
         if: always()
         uses: actions/upload-artifact@v4.6.2
