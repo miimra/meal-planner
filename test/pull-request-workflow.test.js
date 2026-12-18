@@ -13,7 +13,7 @@ const text = fs.readFileSync(path.join(WORKFLOWS, "pull-request.yml"), "utf8");
 
 const allJobs = text
   .slice(text.indexOf("\njobs:") + 1)
-  .split(/\n(?=  [a-z][\w-]*:\n)/)
+  .split(/\n(?=  [A-Za-z_][\w-]*:\n)/)
   .slice(1);
 
 function jobText(name) {
@@ -66,8 +66,9 @@ const iDownload = testSteps.indexOf(download);
 // Executable commands of a run script: split on newlines and shell separators, so
 // text that is only echoed or quoted never counts as a command.
 const commands = (r) => (r || "").split(/\n|&&|\|\||;|\|/).map((c) => c.trim()).filter(Boolean);
-const pipInstalls = (s) =>
-  commands(run(s)).map((c) => /^(?:python3? -m pip|pip3?) install(?:\s+(.*))?$/.exec(c)).filter(Boolean).map((m) => (m[1] || "").trim());
+const PIP_CMD = "python -m pip install -r quality/requirements.txt";
+// Any command that mentions pip and install, with or without options before the subcommand.
+const pipInstalls = (s) => commands(run(s)).filter((c) => /\bpip3?\b.*\binstall\b/.test(c));
 const runsAlways = (s) => {
   const cond = field(s, "if");
   return cond === null || ALWAYS.test(unwrap(cond));
@@ -132,13 +133,9 @@ test("AC-3.2 quality step is not skipped on pull requests", () => {
 
 test("AC-4.1 lizard is installed from the pinned requirements file", () => {
   assert.ok(iQuality >= 0);
-  let first = -1;
-  testSteps.forEach((s, i) => {
-    for (const args of pipInstalls(s)) {
-      assert.equal(args, "-r quality/requirements.txt");
-      if (first < 0) first = i;
-    }
-  });
+  // Every pip install is the one pinned requirements install, as a standalone step.
+  for (const s of testSteps) for (const c of pipInstalls(s)) assert.equal(c, PIP_CMD);
+  const first = idx((s) => run(s) === PIP_CMD);
   assert.ok(first >= 0 && first < iQuality);
   assert.ok(runsAlways(testSteps[first]));
   assert.ok(reqLines.some((l) => /^lizard==\d+(\.\d+)+$/.test(l.trim())));
@@ -148,16 +145,8 @@ test("AC-4.2 history for the merge base is available", () => {
   assert.ok(iQuality >= 0);
   const checkout = testSteps.find((s) => /uses: actions\/checkout@/.test(s));
   assert.match(checkout, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
-  const full =
-    (field(checkout, "fetch-depth") === "0" && field(checkout, "if") === null) ||
-    testSteps
-      .slice(0, iQuality)
-      .some(
-        (s) =>
-          runsAlways(s) &&
-          commands(run(s)).some((c) => /^git fetch .*--unshallow .*main:refs\/remotes\/origin\/main$/.test(c)),
-      );
-  assert.ok(full);
+  assert.equal(field(checkout, "fetch-depth"), "0");
+  assert.equal(field(checkout, "if"), null);
 });
 
 test("AC-5.1 triggers on pull_request and push to main only", () => {
@@ -186,29 +175,47 @@ test("AC-6.1 baseline is downloaded from the latest successful main run", () => 
   assert.ok(iQuality >= 0 && iDownload < iQuality);
   assert.equal(unwrap(field(download, "if")), "github.event_name == 'pull_request' && !cancelled()");
   assert.match(download, /^\s+GH_TOKEN: \$\{\{ (github\.token|secrets\.GITHUB_TOKEN) \}\}$/m);
-  const r = run(download);
-  // Candidates are retained coverage-baseline artifacts of main, not a capped run search.
-  assert.match(r, /gh api --paginate "repos\/\$GITHUB_REPOSITORY\/actions\/artifacts\?name=coverage-baseline&per_page=100"/);
-  assert.match(r, /\.artifacts\[\] \| select\(\.expired == false and \.workflow_run\.head_branch == "main"\) \| \.workflow_run\.id/);
   assert.ok(!field(download, "shell"));
   assert.ok(!download.includes("github.run_id"));
 });
 
-// Runs the real download script with a stub `gh` that records its calls.
-function runDownload({ ids, conclusions, listFails, downloadFails }) {
+// Runs the real download script with a stub `gh` that evaluates the script's own --jq
+// expressions with jq against fixture responses and records every call.
+function runDownload({ artifacts = [], runs = {}, runArtifacts = {}, downloadFails = [], listFails }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dl-"));
   const bin = path.join(dir, "bin");
   fs.mkdirSync(bin);
   const log = path.join(dir, "calls.log");
+  const fx = (name, value) => fs.writeFileSync(path.join(dir, name), JSON.stringify(value));
+  fx("artifacts.json", {
+    artifacts: artifacts.map(({ id, expired = false }) => ({ expired, workflow_run: { id, head_branch: "main" } })),
+  });
+  for (const [id, r] of Object.entries(runs)) fx(`run-${id}.json`, r);
+  for (const [id, list] of Object.entries(runArtifacts)) fx(`runart-${id}.json`, { artifacts: list });
   fs.writeFileSync(
     path.join(bin, "gh"),
     `#!/usr/bin/env bash
 echo "$*" >> "${log}"
-case "$*" in
-  *"actions/artifacts?"*) ${listFails ? "exit 1" : `printf '%s\\n' ${ids.join(" ")}`} ;;
-  *"actions/runs/"*) id="\${2##*/}"; case "$id" in ${Object.entries(conclusions).map(([k, v]) => `${k}) echo ${v};;`).join(" ")} esac ;;
-  "run download"*) ${downloadFails ? "exit 1" : "exit 0"} ;;
+cd "${dir}"
+if [ "$1" = "run" ] && [ "$2" = "download" ]; then
+  case " ${downloadFails.join(" ")} " in *" $3 "*) exit 1;; esac
+  exit 0
+fi
+[ "$1" = "api" ] || exit 2
+shift
+jq_expr=""; url=""
+while [ $# -gt 0 ]; do
+  case "$1" in --jq) jq_expr="$2"; shift;; --paginate) ;; *) url="$1";; esac
+  shift
+done
+case "$url" in
+  "repos/o/r/actions/artifacts?name=coverage-baseline&per_page=100") ${listFails ? "exit 1" : "file=artifacts.json"} ;;
+  "repos/o/r/actions/runs/"*"/artifacts?name=coverage-baseline") id="\${url#repos/o/r/actions/runs/}"; file="runart-\${id%%/*}.json" ;;
+  "repos/o/r/actions/runs/"*) file="run-\${url#repos/o/r/actions/runs/}.json" ;;
+  *) exit 3 ;;
 esac
+[ -f "$file" ] || exit 4
+jq -r "$jq_expr" "$file"
 `,
     { mode: 0o755 },
   );
@@ -221,11 +228,30 @@ esac
   return { status: r.status, calls, downloads: calls.filter((c) => c.startsWith("run download")) };
 }
 
-test("AC-6.1 download script picks the newest successful run in order", () => {
-  const r = runDownload({ ids: ["30", "20", "10"], conclusions: { 30: "failure", 20: "success", 10: "success" } });
+const WF = ".github/workflows/pull-request.yml@refs/heads/main";
+const goodRun = (n, extra = {}) => ({ conclusion: "success", event: "push", head_branch: "main", path: WF, run_number: n, ...extra });
+const DL = (id) => `run download ${id} --repo o/r --name coverage-baseline --dir quality-baseline`;
+
+test("AC-6.1 download script picks the newest eligible run whatever the artifact order", () => {
+  const r = runDownload({
+    artifacts: [{ id: 10 }, { id: 20 }, { id: 30 }, { id: 40 }, { id: 50 }, { id: 60 }],
+    runs: {
+      10: goodRun(5),
+      20: goodRun(6),
+      30: goodRun(9, { path: ".github/workflows/other.yml@refs/heads/main" }),
+      40: goodRun(8, { conclusion: "failure" }),
+      50: goodRun(7, { event: "pull_request" }),
+      60: goodRun(10, { head_branch: "feature" }),
+    },
+  });
   assert.equal(r.status, 0);
-  assert.equal(r.downloads.length, 1);
-  assert.match(r.downloads[0], /^run download 20 .*--name coverage-baseline --dir quality-baseline$/);
+  assert.deepEqual(r.downloads, [DL(20)]);
+});
+
+test("AC-6.1 download script ignores expired artifacts", () => {
+  const r = runDownload({ artifacts: [{ id: 10, expired: true }], runs: { 10: goodRun(5) } });
+  assert.equal(r.status, 0);
+  assert.deepEqual(r.downloads, []);
 });
 
 test("AC-6.2 permissions are read-only with actions: read", () => {
@@ -238,17 +264,45 @@ test("AC-6.2 permissions are read-only with actions: read", () => {
   for (const j of allJobs) assert.ok(!/^    permissions:/m.test(j.split("\n    steps:")[0]));
 });
 
-test("AC-7.1 a missing baseline does not fail the job, a failed lookup does", () => {
+test("AC-7.1 a missing baseline does not fail the job, real errors do", () => {
   assert.ok(download);
   assert.ok(!/continue-on-error/.test(download));
-  const none = runDownload({ ids: [], conclusions: {} });
+  const none = runDownload({});
   assert.equal(none.status, 0);
-  assert.equal(none.downloads.length, 0);
-  const noSuccess = runDownload({ ids: ["5"], conclusions: { 5: "failure" } });
+  assert.deepEqual(none.downloads, []);
+  const noSuccess = runDownload({ artifacts: [{ id: 5 }], runs: { 5: goodRun(1, { conclusion: "failure" }) } });
   assert.equal(noSuccess.status, 0);
-  // Errors must surface rather than look like a missing baseline.
-  assert.notEqual(runDownload({ ids: [], conclusions: {}, listFails: true }).status, 0);
-  assert.notEqual(runDownload({ ids: ["5"], conclusions: { 5: "success" }, downloadFails: true }).status, 0);
+  assert.deepEqual(noSuccess.downloads, []);
+  // A candidate that vanished after discovery falls through to the next one, then to no baseline.
+  const gone = runDownload({
+    artifacts: [{ id: 5 }, { id: 6 }],
+    runs: { 5: goodRun(1), 6: goodRun(2) },
+    runArtifacts: { 5: [], 6: [{ expired: true }] },
+    downloadFails: [5, 6],
+  });
+  assert.equal(gone.status, 0);
+  assert.deepEqual(gone.downloads, [DL(6), DL(5)]);
+  const fallback = runDownload({
+    artifacts: [{ id: 5 }, { id: 6 }],
+    runs: { 5: goodRun(1), 6: goodRun(2) },
+    runArtifacts: { 6: [] },
+    downloadFails: [6],
+  });
+  assert.equal(fallback.status, 0);
+  assert.deepEqual(fallback.downloads, [DL(6), DL(5)]);
+  // Lookup, run metadata and transfer errors stay fatal.
+  assert.notEqual(runDownload({ listFails: true }).status, 0);
+  assert.notEqual(runDownload({ artifacts: [{ id: 5 }] }).status, 0);
+  const still = runDownload({
+    artifacts: [{ id: 5 }],
+    runs: { 5: goodRun(1) },
+    runArtifacts: { 5: [{ expired: false }] },
+    downloadFails: [5],
+  });
+  assert.notEqual(still.status, 0);
+  assert.deepEqual(still.downloads, [DL(5)]);
+  const unknown = runDownload({ artifacts: [{ id: 5 }], runs: { 5: goodRun(1) }, downloadFails: [5] });
+  assert.notEqual(unknown.status, 0);
 });
 
 test("AC-7.2 the quality step does not depend on the download", () => {
@@ -262,7 +316,7 @@ test("AC-7.2 the quality step does not depend on the download", () => {
 test("AC-8.1 added actions are pinned", () => {
   assert.ok(uploads.length > 0);
   const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
-  const jobId = (job) => /^ {2}([\w-]+):/.exec(job)[1];
+  const jobId = (job) => /^ {2}([A-Za-z_][\w-]*):/.exec(job)[1];
   const exempt = { test: ["actions/checkout@v4", "actions/setup-node@v4"], build: ["actions/checkout@v4", "actions/setup-node@v4"] };
   for (const job of allJobs) {
     const id = jobId(job);
@@ -283,8 +337,11 @@ test("AC-8.2 installed tools are pinned", () => {
   const runs = allSteps.map((s) => run(s) || "").join("\n");
   const pips = allSteps.flatMap(pipInstalls);
   assert.ok(pips.length > 0);
-  for (const a of pips) assert.equal(a, "-r quality/requirements.txt");
-  assert.ok(!/npm (install|i)\b.*(\s-g\b|\s--global\b)|\bnpx\b|apt-get install|gh extension install/.test(runs));
+  for (const c of pips) assert.equal(c, PIP_CMD);
+  for (const c of commands(runs)) {
+    assert.ok(!(/^npm\b/.test(c) && /\b(install|i|add)\b/.test(c) && /(^|\s)(-g|--global)(\s|=|$)/.test(c)), c);
+  }
+  assert.ok(!/\bnpx\b|apt-get install|gh extension install/.test(runs));
   assert.ok(reqLines.length > 0);
   for (const l of reqLines) assert.match(l.trim(), /^[\w.-]+==\d+(\.\d+)*$/);
   assert.match(testJob, /^ {6}POCKETBASE_VERSION: \d+\.\d+\.\d+$/m);
