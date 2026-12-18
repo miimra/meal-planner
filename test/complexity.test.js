@@ -140,6 +140,13 @@ test("AC-4.3 functions are matched by name, renames are new, duplicate names pai
     { "app/h.ts": [fn("cb", 30, 60, 17), fn("cb", 1, 90, 20)] },
   );
   assert.deepEqual(e.violations, []);
+  // equal starts: the enclosing function comes first whatever the analyzer order
+  const f = await evaluate(
+    [mod("app/h.ts", [51])],
+    { "app/h.ts": [fn("cb", 30, 60, 17), fn("cb", 1, 100, 20)] },
+    { "app/h.ts": [fn("cb", 1, 25, 16), fn("cb", 1, 90, 20)] },
+  );
+  assert.deepEqual(f.violations, [msg("app/h.ts", 30, "cb(): cyclomatic complexity 17, limit 15 (16 on the base branch)")]);
 });
 
 test("AC-4.4 first and last line count as changed and renames use oldFile", async () => {
@@ -191,15 +198,23 @@ test("AC-6.1 over-limit functions the change does not touch are ignored", async 
   }
 });
 
-test("AC-6.1 a function whose range holds no changed line is not counted even when it would violate", async () => {
-  // no base counterpart: if the range guard were missing, 'legacy' would be flagged as new
+test("AC-6.1 a matched legacy function outside the changed lines is skipped, one inside is evaluated and grandfathered", async () => {
   const head = { "app/l.ts": [fn("legacy", 10, 90, 40, 200, 9), fn("small", 95, 110)] };
+  const base = { "app/l.ts": [fn("legacy", 10, 90, 40, 200, 9), fn("small", 95, 110)] };
   for (const line of [100, 9, 91]) {
-    const r = await evaluate([mod("app/l.ts", [line])], head);
+    const r = await evaluate([mod("app/l.ts", [line])], head, base);
     assert.deepEqual(r.violations, [], `line ${line}`);
+    assert.match(r.summary, line === 100 ? /^1 changed/ : /^0 changed/, `line ${line}`);
   }
-  const r = await evaluate([mod("app/l.ts", [90])], head);
-  assert.equal(r.violations.length, 3);
+  // inside the range and worse than base: evaluated, so flagged
+  const worse = { "app/l.ts": [fn("legacy", 10, 90, 41, 200, 9)] };
+  const r = await evaluate([mod("app/l.ts", [90])], worse, base);
+  assert.equal(r.violations.length, 1);
+});
+
+test("AC-1.3 a head function without a base counterpart is new even when the diff only deleted lines", async () => {
+  const r = await evaluate([mod("app/l.ts", [])], { "app/l.ts": [fn("fresh", 10, 30, 17)] }, { "app/l.ts": [fn("old", 1, 5)] });
+  assert.deepEqual(r.violations, [msg("app/l.ts", 10, "fresh(): cyclomatic complexity 17, limit 15")]);
 });
 
 test("AC-6.2 only .ts/.tsx/.js/.mjs are measured and deleted files are skipped", async () => {

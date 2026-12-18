@@ -19,6 +19,11 @@ function isMeasured(change) {
   return change.status !== "deleted" && SUPPORTED.has(path.extname(change.file));
 }
 
+// Source order; when starts tie the enclosing (longer) function comes first.
+function bySource(a, b) {
+  return a.startLine - b.startLine || b.endLine - a.endLine;
+}
+
 function byName(functions) {
   const groups = new Map();
   for (const fn of functions) {
@@ -33,16 +38,17 @@ function byName(functions) {
 // nested function before the one enclosing it, so its output order is not usable).
 function pairWithBase(headFunctions, baseFunctions) {
   const baseGroups = byName(baseFunctions);
-  for (const group of baseGroups.values()) group.sort((a, b) => a.startLine - b.startLine);
+  for (const group of baseGroups.values()) group.sort(bySource);
   const rank = new Map();
   for (const group of byName(headFunctions).values()) {
-    group.sort((a, b) => a.startLine - b.startLine).forEach((fn, i) => rank.set(fn, i));
+    group.sort(bySource).forEach((fn, i) => rank.set(fn, i));
   }
   return headFunctions.map((fn) => ({ fn, base: (baseGroups.get(fn.name) || [])[rank.get(fn)] }));
 }
 
-function isChanged(change, fn) {
-  if (change.status === "added") return true;
+// A head function with no base counterpart is new, even if the diff only deleted lines.
+function isChanged(change, { fn, base }) {
+  if (change.status === "added" || !base) return true;
   return change.lines.some((line) => line >= fn.startLine && line <= fn.endLine);
 }
 
@@ -74,7 +80,7 @@ export function evaluate({ changes, headMetrics, baseMetrics, limits }) {
     const head = headMetrics[change.file] || [];
     const base = change.status === "added" ? [] : baseMetrics[change.oldFile || change.file] || [];
     for (const pair of pairWithBase(head, base)) {
-      if (!isChanged(change, pair.fn)) continue;
+      if (!isChanged(change, pair)) continue;
       checked += 1;
       violations.push(...violationsFor(change.file, pair, limits));
     }
