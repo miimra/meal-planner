@@ -149,6 +149,21 @@ test("AC-4.3 functions are matched by name, renames are new, duplicate names pai
   assert.deepEqual(f.violations, [msg("app/h.ts", 30, "cb(): cyclomatic complexity 17, limit 15 (16 on the base branch)")]);
 });
 
+test("AC-4.3 same-name functions pair by source order when only one side lists them in closing order", async () => {
+  const g = await evaluate(
+    [mod("app/h.ts", [51])],
+    { "app/h.ts": [fn("cb", 1, 100, 20), fn("cb", 30, 60, 17)] },
+    { "app/h.ts": [fn("cb", 2, 5, 16), fn("cb", 1, 90, 20)] },
+  );
+  assert.deepEqual(g.violations, [msg("app/h.ts", 30, "cb(): cyclomatic complexity 17, limit 15 (16 on the base branch)")]);
+  const h = await evaluate(
+    [mod("app/h.ts", [51])],
+    { "app/h.ts": [fn("cb", 30, 60, 17), fn("cb", 1, 100, 20)] },
+    { "app/h.ts": [fn("cb", 1, 90, 20), fn("cb", 2, 5, 16)] },
+  );
+  assert.deepEqual(h.violations, [msg("app/h.ts", 30, "cb(): cyclomatic complexity 17, limit 15 (16 on the base branch)")]);
+});
+
 test("AC-4.4 first and last line count as changed and renames use oldFile", async () => {
   const head = { "app/h.ts": [fn("handle", 20, 60, 17)] };
   for (const line of [20, 60]) {
@@ -237,6 +252,110 @@ test("AC-6.3 run() with no changes passes cleanly", async () => {
   assert.equal(r.status, "pass");
   assert.ok(r.summary.length > 0);
   assert.deepEqual(r.violations, []);
+});
+
+// ---- lizard output handling and run() plumbing without the real lizard ----------------
+
+test("AC-7 parseLizardCsv maps the 11 --csv columns, quoted commas, CRLF, blanks and short rows", async () => {
+  const { parseLizardCsv } = await load();
+  const text = [
+    '12,3,40,2,14,"handle@5-18@a.ts","a.ts","handle","handle( x , y )",5,18',
+    '',
+    '7,2,20,1,8,"cb@30-37@a.ts","a.ts","(anonymous)","(anonymous)( a , b )",30,37\r',
+    '1,1,2,0,1,"short@1@a.ts"',
+    '4,1,9,3,2,"q@1-2@a.ts","a.ts","say,""hi""","say,""hi""( a )",1,2',
+  ].join("\n");
+  assert.deepEqual(parseLizardCsv(text), [
+    { name: "handle", startLine: 5, endLine: 18, cyclomatic: 3, nloc: 12, parameters: 2 },
+    { name: "(anonymous)", startLine: 30, endLine: 37, cyclomatic: 2, nloc: 7, parameters: 1 },
+    { name: 'say,"hi"', startLine: 1, endLine: 2, cyclomatic: 1, nloc: 4, parameters: 3 },
+  ]);
+  assert.deepEqual(parseLizardCsv(""), []);
+});
+
+// A stand-in analyzer executable (QUALITY_LIZARD): one function `handle` per file whose
+// CCN is 1 + the number of `if` occurrences. run() and git are real.
+function stubLizard(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "quality-stub-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "stub-lizard.js");
+  fs.writeFileSync(file, [
+    "#!/usr/bin/env node",
+    "const fs = require('fs');",
+    "const a = process.argv.slice(2);",
+    "if (a[0] === '--version') { console.log('stub'); process.exit(0); }",
+    "if (a.includes('--fail')) { console.error('boom'); process.exit(3); }",
+    "const text = fs.readFileSync(a[a.length - 1], 'utf8');",
+    "const ccn = 1 + (text.match(/if/g) || []).length;",
+    "console.log(`5,${ccn},9,1,5,\"handle@1-5@f\",\"f\",\"handle\",\"handle( x )\",1,5`);",
+    "",
+  ].join("\n"));
+  fs.chmodSync(file, 0o755);
+  return file;
+}
+
+async function withLizard(command, fn) {
+  const saved = process.env.QUALITY_LIZARD;
+  process.env.QUALITY_LIZARD = command;
+  try {
+    return await fn();
+  } finally {
+    if (saved === undefined) delete process.env.QUALITY_LIZARD;
+    else process.env.QUALITY_LIZARD = saved;
+  }
+}
+
+test("AC-7 run() measures head from the working tree and base from git show of the merge base", async (t) => {
+  const dir = repo(t);
+  const stub = stubLizard(t);
+  write(dir, "app/f.js", `// ${"if ".repeat(11)}\n`);
+  commit(dir, "base");
+  git(dir, ["checkout", "-q", "-b", "feature"]);
+  write(dir, "app/f.js", `// ${"if ".repeat(16)}\n`);
+  commit(dir, "grow");
+  git(dir, ["checkout", "-q", "main"]);
+  write(dir, "app/f.js", `// ${"if ".repeat(24)}\n`);
+  commit(dir, "main moves on");
+  git(dir, ["checkout", "-q", "feature"]);
+  const r = await withLizard(stub, () => runCheck(dir));
+  assert.equal(r.status, "fail");
+  assert.deepEqual(r.violations, [msg("app/f.js", 1, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
+  assert.equal(git(dir, ["status", "--porcelain"]), "");
+});
+
+test("AC-7 run() uses oldFile for the base of a renamed file", async (t) => {
+  const dir = repo(t);
+  const stub = stubLizard(t);
+  const filler = Array.from({ length: 12 }, (_, i) => `const filler${i} = ${i};\n`).join("");
+  write(dir, "app/old.js", `// ${"if ".repeat(11)}\n${filler}`);
+  commit(dir, "base");
+  git(dir, ["checkout", "-q", "-b", "feature"]);
+  git(dir, ["mv", "app/old.js", "app/new.js"]);
+  write(dir, "app/new.js", `// ${"if ".repeat(16)}\n${filler}`);
+  commit(dir, "rename and grow");
+  const r = await withLizard(stub, () => runCheck(dir));
+  assert.deepEqual(r.violations, [msg("app/new.js", 1, "handle(): cyclomatic complexity 17, limit 15 (12 on the base branch)")]);
+});
+
+test("AC-7.4 run() rejects when the analyzer itself fails", async (t) => {
+  const { run } = await load();
+  const dir = repo(t);
+  const stub = stubLizard(t);
+  write(dir, "app/f.js", "// x\n");
+  commit(dir, "base");
+  write(dir, "app/f.js", "// y\n");
+  commit(dir, "edit");
+  const context = {
+    root: dir,
+    mergeBase: git(dir, ["rev-parse", "HEAD~1"]),
+    limits: { complexity: LIMITS },
+    changes: [mod("app/f.js", [1])],
+  };
+  // a command that exits 0 for --version but fails for the real call
+  const failing = path.join(path.dirname(stub), "failing.js");
+  fs.writeFileSync(failing, "#!/usr/bin/env node\nif (process.argv[2] === '--version') process.exit(0);\nconsole.error('boom');process.exit(3);\n");
+  fs.chmodSync(failing, 0o755);
+  await withLizard(failing, () => assert.rejects(run(context), /lizard failed.*boom/));
 });
 
 // ---- real git + real pinned lizard -------------------------------------------------
