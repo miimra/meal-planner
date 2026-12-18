@@ -161,10 +161,12 @@ test("AC-1.5 the check, its test and fixtures do not flag themselves", async () 
 test("AC-1.6 runner discovers the module and fails on a new marker", (t) => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "suppressions-runner-")));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
-  // the architecture check resolves its rule file and dependency-cruiser from the copied repo
-  fs.copyFileSync(path.join(ROOT, ".dependency-cruiser.cjs"), path.join(dir, ".dependency-cruiser.cjs"));
-  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "dir");
+  // Only the checks this case needs: complexity needs Lizard, architecture needs the rule file and node_modules.
+  const skipped = new Set(["complexity.mjs", "architecture.mjs"]);
+  fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), {
+    recursive: true,
+    filter: (src) => !skipped.has(path.basename(src)),
+  });
   write(dir, "package.json", pkg({ quality: REAL_PKG.scripts.quality }));
   write(dir, "src/file.ts", text(clean(4)));
   // Input for the unchanged coverage check, so only suppressions can fail.

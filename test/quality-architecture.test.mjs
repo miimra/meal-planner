@@ -2,7 +2,6 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
-import { createHash } from "node:crypto";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
@@ -32,7 +31,6 @@ function fixture(t, files) {
   return dir;
 }
 
-const summarize = (r) => r.violations.map((v) => [v.file, v.message]).sort();
 function assertViolation(v, file, rule, imported) {
   assert.equal(v.file, file);
   assert.ok(v.message.includes(rule), v.message);
@@ -67,16 +65,22 @@ test("AC-1.2 the rule file has exactly three error rules", () => {
 test("AC-2.1 the check passes on the real repository", async () => {
   const r = await run({ root: ROOT, changes: [], limits: {} });
   assert.equal(r.id, "architecture");
-  assert.ok(r.title);
+  assert.equal(typeof r.title, "string");
+  assert.ok(r.title.length > 0);
   assert.equal(r.status, "pass");
-  assert.ok(r.summary);
+  assert.equal(typeof r.summary, "string");
+  assert.ok(r.summary.length > 0);
   assert.deepEqual(r.violations, []);
 });
 
 test("AC-2.2 the runner discovers the architecture check", () => {
   const env = { ...process.env, QUALITY_BASE: "HEAD" };
   delete env.NODE_TEST_CONTEXT;
-  spawnSync("node", ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
+  fs.rmSync(path.join(ROOT, "quality-report.json"), { force: true });
+  const child = spawnSync("node", ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
+  assert.equal(child.error, undefined);
+  assert.equal(child.signal, null);
+  assert.notEqual(child.status, null);
   const report = JSON.parse(read("quality-report.json"));
   const entries = report.checks.filter((c) => c.id === "architecture");
   assert.equal(entries.length, 1);
@@ -90,6 +94,7 @@ test("AC-2.3 the whole repository is scanned, not only changes", async (t) => {
     const r = await run({ root: dir, changes });
     assert.equal(r.status, "fail");
     assert.equal(r.violations.length, 1);
+    assertViolation(r.violations[0], "app/page.ts", RULE_APP, "pb_hooks/x.js");
   }
 });
 
@@ -155,7 +160,9 @@ test("AC-3.3 the @/* alias cannot bypass the app rule", async (t) => {
 
 test("AC-3.4 allowed imports do not trigger the app rule", async (t) => {
   const dir = fixture(t, {
-    "app/page.tsx": 'import { x } from "./lib/x.ts";\nimport fs from "node:fs";\nexport default [x, fs];\n',
+    "app/page.tsx": 'import { x } from "./lib/x.ts";\nimport fs from "node:fs";\nimport { p } from "somepkg";\nexport default [x, fs, p];\n',
+    "node_modules/somepkg/package.json": '{"name":"somepkg","main":"index.js"}',
+    "node_modules/somepkg/index.js": "exports.p = 1;\n",
     "app/lib/x.ts": "export const x = 1;\n",
     "pb_hooks/a.js": 'require("./b.js");\n',
     "pb_hooks/b.js": "",
@@ -243,20 +250,74 @@ test("AC-6.1 AGENTS.md lists exactly the configured rules", () => {
   const section = next ? rest.slice(0, next.index) : rest;
   const items = section.split("\n").filter((l) => /^\s*(?:[-*]|\d+\.)\s/.test(l));
   assert.equal(items.length, config.forbidden.length);
+  const expected = {
+    [RULE_APP]: ["app/", "pb_hooks/", "pb_migrations/", "test/", "scripts/"],
+    [RULE_PB]: ["pb_hooks/", "pb_migrations/", "app/"],
+    [RULE_TEST]: ["*.test.*"],
+  };
+  assert.deepEqual(config.forbidden.map((r) => r.name).sort(), Object.keys(expected).sort());
   for (const rule of config.forbidden) {
-    assert.equal(items.filter((i) => i.includes(`\`${rule.name}\``)).length, 1, rule.name);
+    const own = items.filter((i) => i.includes(`\`${rule.name}\``));
+    assert.equal(own.length, 1, rule.name);
+    const names = config.forbidden.filter((r) => own[0].includes(`\`${r.name}\``));
+    assert.equal(names.length, 1, own[0]);
+    const body = own[0].slice(own[0].indexOf(":") + 1);
+    for (const dir of expected[rule.name]) assert.ok(body.includes(dir), `${rule.name}: ${dir}`);
   }
-  const all = items.join("\n");
-  for (const dir of ["app/", "pb_hooks/", "pb_migrations/", "test/", "scripts/", "*.test.*"]) {
-    assert.ok(all.includes(dir), dir);
-  }
+  // direction: the importer comes first, the target after "from"/"import"
+  const [appItem, pbItem] = [RULE_APP, RULE_PB].map((n) => items.find((i) => i.includes(`\`${n}\``)));
+  assert.ok(appItem.indexOf("app/") < appItem.indexOf("pb_hooks/"));
+  assert.ok(pbItem.indexOf("pb_hooks/") < pbItem.indexOf("app/"));
+  assert.ok(pbItem.indexOf("pb_migrations/") < pbItem.indexOf("app/"));
 });
 
-test("AC-6.2 the Import boundaries section leaves the agent-rules block and pre-push routine intact", () => {
-  const text = read("AGENTS.md");
-  const block = /<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->/.exec(text)[0];
-  const hash = createHash("sha256").update(block).digest("hex");
-  assert.equal(hash, "2fbfa7b274e091643f266d9941fa7f6d72b9f16812e94aad69aa8971cd0a7640");
-  assert.ok(text.indexOf("`npm run quality`") > text.indexOf("`npm test`"));
-  assert.match(text, /Import boundaries/);
+// AC-6.2 is covered by the unchanged "AC-8.1 AGENTS.md documents the pre-push routine" test in test/quality-config.test.js.
+
+test("a source directory named build, out or coverage is still scanned", async (t) => {
+  const dir = fixture(t, {
+    "app/build/page.ts": 'import "../../pb_hooks/x.js";\n',
+    "pb_hooks/x.js": "",
+    "pb_migrations/a.js": 'require("../app/build/item.ts");\n',
+    "app/build/item.ts": "export const i = 1;\n",
+    "quality/src/coverage/use.js": 'require("./use.test.js");\n',
+    "quality/src/coverage/use.test.js": "",
+  });
+  const r = await run({ root: dir });
+  assert.equal(r.status, "fail");
+  assert.deepEqual(r.violations.map((v) => v.file).sort(), ["app/build/page.ts", "pb_migrations/a.js", "quality/src/coverage/use.js"]);
+});
+
+test("generated root directories are not scanned", async (t) => {
+  const dir = fixture(t, { "pb_hooks/x.js": "", "backups/app/a.ts": 'import "../../pb_hooks/x.js";\n', "pb_data/app/b.ts": 'import "../../pb_hooks/x.js";\n' });
+  const r = await run({ root: dir });
+  assert.equal(r.status, "pass");
+});
+
+test("a type-only import across the boundary is reported", async (t) => {
+  const dir = fixture(t, { "app/page.ts": 'import type { X } from "../pb_hooks/types.ts";\nexport type Y = X;\n', "pb_hooks/types.ts": "export type X = number;\n" });
+  const r = await run({ root: dir });
+  assert.equal(r.status, "fail");
+  assert.equal(r.violations.length, 1);
+  assertViolation(r.violations[0], "app/page.ts", RULE_APP, "pb_hooks/types.ts");
+});
+
+test("an unresolved specifier is not reported as a violation", async (t) => {
+  const dir = fixture(t, { "app/use.js": 'require("pb_hooks/nonexistent.js");\n', "app/page.ts": 'import "./missing.test.ts";\n' });
+  const r = await run({ root: dir });
+  assert.equal(r.status, "pass", JSON.stringify(r.violations));
+});
+
+test("*.test.* is matched on the file name, not on directory names", async (t) => {
+  const dir = fixture(t, {
+    "app/use.js": 'require("./fixtures.test.data/normal.js");\n',
+    "app/fixtures.test.data/normal.js": 'require("../mod.test.js");\n',
+    "app/mod.test.js": "",
+  });
+  const r = await run({ root: dir });
+  // use.js importing a normal file in a ".test." directory is fine; normal.js importing a test file is not
+  assert.equal(r.status, "fail");
+  assert.equal(r.violations.length, 1);
+  assertViolation(r.violations[0], "app/fixtures.test.data/normal.js", RULE_TEST, "app/mod.test.js");
+  const ok = await run({ root: fixture(t, { "app/use.js": 'require("./fixtures.test.data/normal.js");\n', "app/fixtures.test.data/normal.js": "" }) });
+  assert.equal(ok.status, "pass");
 });

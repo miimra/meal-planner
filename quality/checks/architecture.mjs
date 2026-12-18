@@ -10,7 +10,8 @@ import { cruise } from "dependency-cruiser";
 const ID = "architecture";
 const TITLE = "Import boundaries";
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
-const EXCLUDE = "(^|/)(node_modules|\\.next|\\.git|coverage|out|build)/";
+// node_modules at any depth, plus generated or local-only directories at the repository root.
+const EXCLUDE = "(^|/)node_modules/|^(\\.next|\\.git|coverage|out|build|backups|pb_data)/";
 
 export async function run(context) {
   const root = context.root;
@@ -24,7 +25,8 @@ export async function run(context) {
     ruleSet,
     validate: true,
     exclude: { path: EXCLUDE },
-    doNotFollow: { path: "node_modules" },
+    doNotFollow: { path: "(^|/)node_modules/" },
+    tsPreCompilationDeps: true,
     ...(existsSync(tsconfig) ? { tsConfig: { fileName: tsconfig } } : {}),
   };
   const result = await cruise(["."], options, { mainFields: ["main"] });
