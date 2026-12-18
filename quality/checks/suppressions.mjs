@@ -171,9 +171,8 @@ function coverageFlags(pkg) {
     for (const words of shellCommands(script)) {
       const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
       if (start !== -1 && INERT_COMMANDS.has(words[start])) continue;
-      const end = start === -1 ? words.length : start;
-      for (const assignment of words.slice(0, end)) {
-        if (assignment.startsWith("NODE_OPTIONS=")) collectFlags(assignment.slice(13).split(/\s+/), 0, found);
+      for (const word of words) {
+        if (word.startsWith("NODE_OPTIONS=")) collectFlags(word.slice(13).split(/\s+/), 0, found);
       }
       if (start !== -1) collectFlags(words, start + 1, found);
     }

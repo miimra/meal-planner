@@ -452,6 +452,20 @@ for (const [label, flag, pattern] of [
   });
 }
 
+for (const [label, build] of [
+  ["env wrapper", (v) => `env NODE_OPTIONS=${v} ${withFlag("")}`],
+  ["export before &&", (v) => `export NODE_OPTIONS=${v} && ${withFlag("")}`],
+  ["cross-env wrapper", (v) => `cross-env NODE_OPTIONS=${v} ${withFlag("")}`],
+]) {
+  test(`AC-3.13 NODE_OPTIONS after ${label} is detected`, async (t) => {
+    const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
+      write(d, "package.json", pkg({ test: build("--test-coverage-exclude=src/hidden/**") })),
+    );
+    assert.equal(entry.status, "fail");
+    assert.ok(entry.violations[0].message.includes("src/hidden/**"), entry.violations[0].message);
+  });
+}
+
 test("AC-3.12 an unrelated env assignment is untouched", async (t) => {
   const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
     write(d, "package.json", pkg({ test: `FOO=--test-coverage-exclude=x ${withFlag("")}` })),
