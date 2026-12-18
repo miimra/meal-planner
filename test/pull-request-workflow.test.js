@@ -38,7 +38,7 @@ const run = (s) => {
   if (!/^[|>][+-]?$/.test(rest)) return rest;
   const body = [];
   for (let j = i + 1; j < lines.length && (/^ {10,}\S/.test(lines[j]) || lines[j].trim() === ""); j++) {
-    body.push(lines[j].trim());
+    if (!lines[j].trim().startsWith("#")) body.push(lines[j].trim());
   }
   return body.join("\n").trim();
 };
@@ -60,6 +60,7 @@ const uploads = allSteps.filter((s) => /uses: actions\/upload-artifact@/.test(s)
 const testUploads = testSteps.filter((s) => /uses: actions\/upload-artifact@/.test(s));
 const upload = (name) => testUploads.find((s) => input(s, "name") === name);
 const download = testSteps.find((s) => /gh run download/.test(run(s) || ""));
+const GH_RUNS = /gh api --paginate "repos\/\$GITHUB_REPOSITORY\/actions\/workflows\/pull-request\.yml\/runs\?branch=main&event=push&status=success&per_page=100"/;
 const iDownload = testSteps.indexOf(download);
 const PIP = /(?:pip3?|-m pip) install([^\n;&|]*)/g;
 const requirements = fs.readFileSync(path.join(ROOT, "quality", "requirements.txt"), "utf8");
@@ -141,7 +142,7 @@ test("AC-4.2 history for the merge base is available", () => {
     field(checkout, "fetch-depth") === "0" ||
     testSteps
       .slice(0, iQuality)
-      .some((s) => /git fetch[^\n]*(--unshallow|--depth=\d{4,})[^\n]*main:refs\/remotes\/origin\/main/.test(run(s) || ""));
+      .some((s) => /git fetch[^\n]*--unshallow[^\n]*main:refs\/remotes\/origin\/main/.test(run(s) || ""));
   assert.ok(full);
 });
 
@@ -170,10 +171,14 @@ test("AC-6.1 baseline is downloaded from the latest successful main run", () => 
   assert.ok(download);
   assert.ok(iQuality >= 0 && iDownload < iQuality);
   assert.equal(unwrap(field(download, "if")), "github.event_name == 'pull_request' && !cancelled()");
+  assert.match(download, /^\s+GH_TOKEN: \$\{\{ (github\.token|secrets\.GITHUB_TOKEN) \}\}$/m);
   const r = run(download);
-  assert.match(r, /gh run list --repo "\$GITHUB_REPOSITORY" --workflow pull-request\.yml --branch main --event push --status success/);
-  assert.match(r, /gh run download "\$run_id" --repo "\$GITHUB_REPOSITORY" --name coverage-baseline --dir quality-baseline/);
-  assert.match(r, /for run_id in/);
+  // Every eligible successful main run is listed (paginated), newest first.
+  assert.match(r, GH_RUNS);
+  assert.match(r, /for run_id in \$run_ids; do/);
+  // A failed retrieval advances to the next run; a successful one ends the search.
+  assert.match(r, /if gh run download "\$run_id" --repo "\$GITHUB_REPOSITORY" --name coverage-baseline --dir quality-baseline; then\n\s*exit 0\nfi\ndone/);
+  assert.ok(!/\b(break|exit [1-9]|return)\b/.test(r));
   assert.ok(!download.includes("github.run_id"));
 });
 
@@ -191,7 +196,7 @@ test("AC-7.1 a missing baseline does not fail the job", () => {
   assert.ok(download);
   const r = run(download);
   const lines = r.split("\n");
-  const list = lines.find((l) => /gh run list/.test(l));
+  const list = lines.find((l) => /gh api/.test(l));
   const dl = lines.find((l) => /gh run download/.test(l));
   const tolerant =
     field(download, "continue-on-error") === "true" ||
@@ -213,8 +218,9 @@ test("AC-8.1 added actions are pinned", () => {
     steps(job).forEach((s, i) => {
       const u = /uses: (\S+)/.exec(s);
       if (!u) return;
-      // Only the original checkout (step 0) and setup-node (step 1) keep their major tag.
-      if ((i === 0 && u[1] === "actions/checkout@v4") || (i === 1 && u[1] === "actions/setup-node@v4")) return;
+      // Only the original checkout (step 0) and setup-node (step 1) of the two original jobs keep their major tag.
+      const name = field(job, "name");
+      if (["Test", "Production build"].includes(name) && ((i === 0 && u[1] === "actions/checkout@v4") || (i === 1 && u[1] === "actions/setup-node@v4"))) return;
       assert.match(u[1], /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/);
     });
   }
@@ -223,7 +229,7 @@ test("AC-8.1 added actions are pinned", () => {
 test("AC-8.2 installed tools are pinned", () => {
   const runs = allSteps.map((s) => run(s) || "").join("\n");
   assert.ok(/pip3? install|-m pip install/.test(runs));
-  assert.ok(!/npm install -g|npm i -g|npx\b|apt-get install|gh extension install/.test(runs));
+  assert.ok(!/npm (install|i) (-g|--global)|npm (install|i) .*(-g|--global)\\b|npx\b|apt-get install|gh extension install/.test(runs));
   assert.ok(reqLines.length > 0);
   for (const l of reqLines) assert.match(l.trim(), /^[\w.-]+==\d+(\.\d+)*$/);
   assert.match(testJob, /POCKETBASE_VERSION: \d+\.\d+\.\d+/);

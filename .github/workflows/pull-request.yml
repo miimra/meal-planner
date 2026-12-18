@@ -15,7 +15,7 @@ permissions:
 jobs:
   test:
     name: Test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     env:
       POCKETBASE_VERSION: 0.39.10
       POCKETBASE_BIN: ${{ github.workspace }}/.pocketbase/pocketbase
@@ -55,7 +55,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_ids="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow pull-request.yml --branch main --event push --status success --limit 30 --json databaseId --jq '.[].databaseId' || true)"
+          run_ids="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/pull-request.yml/runs?branch=main&event=push&status=success&per_page=100" --jq '.workflow_runs[].id' || true)"
           for run_id in $run_ids; do
             if gh run download "$run_id" --repo "$GITHUB_REPOSITORY" --name coverage-baseline --dir quality-baseline; then
               exit 0
