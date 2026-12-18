@@ -456,10 +456,8 @@ test("AC-7.2 real metrics line up, including on a renamed file", async (t) => {
   commit(dir, "rename and grow");
   await (lizardMissing(t) || assertRename(dir));
 });
-async function assertRename(dir) {
-  const r = await runCheck(dir);
-  assert.deepEqual([r.status, ...r.violations.map((v) => `${v.file}: ${v.message}`)], ["fail", "app/new.mjs: wide(): parameter count 7, limit 6 (6 on the base branch)", "app/new.mjs: longer(): lines of code 85, limit 80 (70 on the base branch)"]);
-}
+const RENAME_EXPECTED = ["fail", "app/new.mjs: wide(): parameter count 7, limit 6 (6 on the base branch)", "app/new.mjs: longer(): lines of code 85, limit 80 (70 on the base branch)"];
+const assertRename = async (dir) => assert.deepEqual(((r) => [r.status, ...r.violations.map((v) => `${v.file}: ${v.message}`)])(await runCheck(dir)), RENAME_EXPECTED);
 
 function unchangedRepo(t) {
   const dir = repo(t);
