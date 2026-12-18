@@ -1,0 +1,2 @@
+# Pinned tool versions for npm run quality
+lizard==1.17.13

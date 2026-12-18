@@ -1,0 +1,4 @@
+{
+  "complexity": { "cyclomatic": 15, "nloc": 80, "parameters": 6 },
+  "coverage": { "changedLines": 80 }
+}

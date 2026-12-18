@@ -1,0 +1,65 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+
+const ROOT = path.resolve(__dirname, "..");
+const read = (file) => fs.readFileSync(path.join(ROOT, file), "utf8");
+
+test("AC-6.1 limits file holds the agreed limits", () => {
+  assert.deepEqual(JSON.parse(read("quality/limits.json")), {
+    complexity: { cyclomatic: 15, nloc: 80, parameters: 6 },
+    coverage: { changedLines: 80 },
+  });
+});
+
+test("AC-7.1 lizard is pinned to one exact version", () => {
+  const lines = read("quality/requirements.txt")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#") && /lizard/i.test(line));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^lizard==\d+(\.\d+)+$/);
+});
+
+test("AC-7.2 added devDependencies are exact and the lockfile agrees", () => {
+  const pkg = JSON.parse(read("package.json"));
+  const lock = JSON.parse(read("package-lock.json"));
+  const existing = {
+    "@tailwindcss/postcss": "^4",
+    "@types/node": "^20",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    tailwindcss: "^4",
+    typescript: "^5",
+  };
+  for (const [name, version] of Object.entries(pkg.devDependencies)) {
+    if (name in existing) assert.equal(version, existing[name]);
+    else assert.match(version, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/, name);
+  }
+  assert.deepEqual(lock.packages[""].devDependencies, pkg.devDependencies);
+  assert.ok(pkg.scripts.quality);
+});
+
+test("AC-5.3 generated files are git-ignored", () => {
+  for (const file of ["lcov.info", "quality-report.json", "quality-baseline/lcov.info"]) {
+    const result = spawnSync("git", ["check-ignore", "-q", file], { cwd: ROOT });
+    assert.equal(result.status, 0, file);
+  }
+});
+
+test("AC-8.1 AGENTS.md documents the pre-push routine", () => {
+  const text = read("AGENTS.md");
+  const test_ = text.indexOf("`npm test`");
+  const quality = text.indexOf("`npm run quality`");
+  assert.ok(test_ >= 0 && quality > test_);
+  assert.match(text, /push/);
+  assert.match(text, /quality-report\.json[\s\S]{0,40}result/);
+  assert.match(text, /<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->/);
+  const original = spawnSync("git", ["show", "HEAD:AGENTS.md"], { cwd: ROOT, encoding: "utf8" }).stdout;
+  const block = (s) => /<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->/.exec(s)[0];
+  assert.equal(block(text), block(original));
+});
