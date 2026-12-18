@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
@@ -249,4 +250,13 @@ test("AC-6.1 AGENTS.md lists exactly the configured rules", () => {
   for (const dir of ["app/", "pb_hooks/", "pb_migrations/", "test/", "scripts/", "*.test.*"]) {
     assert.ok(all.includes(dir), dir);
   }
+});
+
+test("AC-6.2 the Import boundaries section leaves the agent-rules block and pre-push routine intact", () => {
+  const text = read("AGENTS.md");
+  const block = /<!-- BEGIN:nextjs-agent-rules -->[\s\S]*<!-- END:nextjs-agent-rules -->/.exec(text)[0];
+  const hash = createHash("sha256").update(block).digest("hex");
+  assert.equal(hash, "2fbfa7b274e091643f266d9941fa7f6d72b9f16812e94aad69aa8971cd0a7640");
+  assert.ok(text.indexOf("`npm run quality`") > text.indexOf("`npm test`"));
+  assert.match(text, /Import boundaries/);
 });
