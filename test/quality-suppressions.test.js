@@ -436,6 +436,29 @@ test("AC-3.11 a duplicate of an existing pattern in one script passes", async (t
   assertPass(entry);
 });
 
+for (const [label, flag, pattern] of [
+  ["underscore spelling with =", "--test_coverage_exclude=src/hidden/**", "src/hidden/**"],
+  ["underscore spelling with a space", "--test_coverage_exclude src/hidden/**", "src/hidden/**"],
+  ["bare NODE_OPTIONS value", "NODE_OPTIONS=--test-coverage-exclude=src/hidden/**", "src/hidden/**"],
+  ["quoted NODE_OPTIONS value", "NODE_OPTIONS='--test-coverage-exclude=src/hidden/**'", "src/hidden/**"],
+]) {
+  test(`AC-3.12 ${label} is detected`, async (t) => {
+    const script = flag.startsWith("NODE_OPTIONS") ? `${flag} ${withFlag("")}` : withFlag(flag);
+    const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
+      write(d, "package.json", pkg({ test: script })),
+    );
+    assert.equal(entry.status, "fail");
+    assert.ok(entry.violations[0].message.includes(pattern), entry.violations[0].message);
+  });
+}
+
+test("AC-3.12 an unrelated env assignment is untouched", async (t) => {
+  const entry = await scenario(t, { "package.json": pkg({ test: withFlag("") }) }, (d) =>
+    write(d, "package.json", pkg({ test: `FOO=--test-coverage-exclude=x ${withFlag("")}` })),
+  );
+  assertPass(entry);
+});
+
 test("AC-4.9 a UTF-8 BOM in tsconfig.json is tolerated", async (t) => {
   const entry = await scenario(t, { "tsconfig.json": "﻿" + tsconfig(["node_modules", "remove-me"]) }, (d) =>
     write(d, "tsconfig.json", "﻿" + tsconfig(["node_modules"])),

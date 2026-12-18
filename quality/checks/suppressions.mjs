@@ -152,6 +152,16 @@ function shellCommands(script) {
 const COVERAGE_FLAG = /^--test-coverage-(exclude|include)(?:=([\s\S]*))?$/;
 const INERT_COMMANDS = new Set(["echo", "printf", "true", ":"]);
 
+function collectFlags(words, from, found) {
+  for (let i = from; i < words.length; i += 1) {
+    const word = words[i].replace(/^[^=]*/, (name) => (name.startsWith("--") ? name.replaceAll("_", "-") : name));
+    const match = COVERAGE_FLAG.exec(word);
+    if (!match) continue;
+    const pattern = match[2] ?? words[(i += 1)];
+    if (pattern !== undefined) found.add(`${match[1]}\u0000${pattern}`);
+  }
+}
+
 // Returns Map<script name, Set<"kind\0pattern">> of flags that real commands receive.
 function coverageFlags(pkg) {
   const scripts = new Map();
@@ -160,13 +170,12 @@ function coverageFlags(pkg) {
     const found = new Set();
     for (const words of shellCommands(script)) {
       const start = words.findIndex((w) => !/^[A-Za-z_]\w*=/.test(w));
-      if (start === -1 || INERT_COMMANDS.has(words[start])) continue;
-      for (let i = start + 1; i < words.length; i += 1) {
-        const match = COVERAGE_FLAG.exec(words[i]);
-        if (!match) continue;
-        const pattern = match[2] ?? words[(i += 1)];
-        if (pattern !== undefined) found.add(`${match[1]}\u0000${pattern}`);
+      if (start !== -1 && INERT_COMMANDS.has(words[start])) continue;
+      const end = start === -1 ? words.length : start;
+      for (const assignment of words.slice(0, end)) {
+        if (assignment.startsWith("NODE_OPTIONS=")) collectFlags(assignment.slice(13).split(/\s+/), 0, found);
       }
+      if (start !== -1) collectFlags(words, start + 1, found);
     }
     scripts.set(name, found);
   }
