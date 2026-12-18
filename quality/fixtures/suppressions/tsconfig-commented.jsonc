@@ -1,0 +1,5 @@
+// fixture: commented tsconfig
+{
+  "compilerOptions": {},
+  "exclude": ["keep,]", "new,]",],
+}
