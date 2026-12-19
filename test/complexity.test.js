@@ -532,6 +532,9 @@ test("AC-7.4 an unreadable base file rejects with the git error with a stand-in 
 function bigRepo(t) {
   const dir = repo(t);
   fs.cpSync(path.join(ROOT, "quality"), path.join(dir, "quality"), { recursive: true });
+  // the architecture check resolves its rule file and dependency-cruiser from the copied repo
+  fs.copyFileSync(path.join(ROOT, ".dependency-cruiser.cjs"), path.join(dir, ".dependency-cruiser.cjs"));
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "dir");
   write(dir, "package.json", JSON.stringify({ scripts: { quality: "node quality/run.mjs" } }));
   // passing coverage report so the coverage check cannot be what makes the CLI exit non-zero
   write(dir, "lcov.info", "SF:app/big.ts\nDA:1,1\nDA:2,1\nend_of_record\n");

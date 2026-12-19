@@ -19,6 +19,7 @@
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",
+    "dependency-cruiser": "18.9.1",
     "tailwindcss": "^4",
     "typescript": "^5"
   }
