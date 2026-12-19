@@ -270,6 +270,11 @@ test("AC-6.1 AGENTS.md lists exactly the configured rules", () => {
   assert.match(pbItem, /`pb_hooks\/` and `pb_migrations\/` must not import from `app\/`/);
   const testItem = items.find((i) => i.includes(`\`${RULE_TEST}\``));
   assert.match(testItem, /non-test modules must not import test files \(`\*\.test\.\*`\)/);
+  // the complete description of each rule, so extra exceptions or prohibitions fail
+  const desc = (i) => i.slice(i.indexOf(":") + 1).trim().replace(/\s+/g, " ");
+  assert.equal(desc(appItem), "`app/` must not import from `pb_hooks/`, `pb_migrations/`, `test/` or `scripts/`.");
+  assert.equal(desc(pbItem), "`pb_hooks/` and `pb_migrations/` must not import from `app/`.");
+  assert.equal(desc(testItem), "non-test modules must not import test files (`*.test.*`).");
 });
 
 // AC-6.2 is covered by the unchanged "AC-8.1 AGENTS.md documents the pre-push routine" test in test/quality-config.test.js.
@@ -310,6 +315,27 @@ test("directory imports resolved through package.json types are checked", async 
   assert.equal(r.status, "fail");
   assert.equal(r.violations.length, 1);
   assertViolation(r.violations[0], "app/page.ts", RULE_APP, "pb_hooks/local/shapes.d.ts");
+});
+
+test("type-only imports follow declaration entry points, runtime imports follow main", async (t) => {
+  const dir = fixture(t, {
+    "app/page.ts": 'import type { S } from "../pb_hooks/both";\nimport { r } from "../pb_hooks/rt";\nexport type T = S;\nexport const x = r;\n',
+    "pb_hooks/both/package.json": '{"main":"index.js","types":"shapes.d.ts"}',
+    "pb_hooks/both/index.js": "",
+    "pb_hooks/both/shapes.d.ts": "export type S = number;\n",
+    "pb_hooks/rt/package.json": '{"main":"index.js","types":"safe.d.ts"}',
+    "pb_hooks/rt/index.js": "exports.r = 1;\n",
+    "pb_hooks/rt/safe.d.ts": "export const r: number;\n",
+    "pb_hooks/ok/package.json": '{"main":"index.test.js","types":"shapes.d.ts"}',
+    "pb_hooks/ok/index.test.js": "",
+    "pb_hooks/ok/shapes.d.ts": "export type S = number;\n",
+    "quality/q.ts": 'import type { S } from "../pb_hooks/ok";\nexport type T = S;\n',
+  });
+  const r = await run({ root: dir });
+  const got = r.violations.map((v) => `${v.file} ${v.message.split("imports ")[1]}`).sort();
+  assert.equal(got.length, 2, JSON.stringify(got));
+  assert.match(got[0], /^app\/page\.ts pb_hooks\/both\/shapes\.d\.ts,/);
+  assert.match(got[1], /^app\/page\.ts pb_hooks\/rt\/index\.js,/);
 });
 
 test("a type-only import across the boundary is reported", async (t) => {

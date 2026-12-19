@@ -29,9 +29,17 @@ export async function run(context) {
     tsPreCompilationDeps: true,
     ...(existsSync(tsconfig) ? { tsConfig: { fileName: tsconfig } } : {}),
   };
-  const result = await cruise(["."], options, { mainFields: ["main", "types", "typings"] });
-  const output = result.output;
-  const violations = output.summary.violations.map((v) => ({
+  // Runtime imports resolve a package's `main`; type-only imports resolve its declaration
+  // entry point first, as TypeScript does. Each edge is judged by the matching resolution.
+  const runtime = (await cruise(["."], options, { mainFields: ["main"] })).output;
+  const typed = (await cruise(["."], options, { mainFields: ["types", "typings", "main"] })).output;
+  const isTypeOnly = (v) => (v.dependencyTypes || []).includes("type-only");
+  const output = runtime;
+  const found = [
+    ...runtime.summary.violations.filter((v) => !isTypeOnly(v)),
+    ...typed.summary.violations.filter(isTypeOnly),
+  ];
+  const violations = found.map((v) => ({
     file: v.from,
     message: `${v.from} imports ${v.to}, breaking rule ${v.rule.name}`,
   }));
