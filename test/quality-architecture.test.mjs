@@ -89,8 +89,8 @@ test("AC-2.2 the runner discovers the architecture check", () => {
 });
 
 test("AC-2.3 the whole repository is scanned, not only changes", async (t) => {
-  const dir = fixture(t, { "app/page.ts": 'import "../pb_hooks/x.js";\n', "pb_hooks/x.js": "module.exports = {};\n" });
-  for (const changes of [[], [{ file: "README.md", status: "modified", lines: [1] }]]) {
+  const dir = fixture(t, { "app/page.ts": 'import "../pb_hooks/x.js";\n', "pb_hooks/x.js": "module.exports = {};\n", "quality/other.mjs": "export const o = 1;\n" });
+  for (const changes of [[], [{ file: "quality/other.mjs", status: "modified", lines: [1] }]]) {
     const r = await run({ root: dir, changes });
     assert.equal(r.status, "fail");
     assert.equal(r.violations.length, 1);
@@ -266,9 +266,10 @@ test("AC-6.1 AGENTS.md lists exactly the configured rules", () => {
   }
   // direction: the importer comes first, the target after "from"/"import"
   const [appItem, pbItem] = [RULE_APP, RULE_PB].map((n) => items.find((i) => i.includes(`\`${n}\``)));
-  assert.ok(appItem.indexOf("app/") < appItem.indexOf("pb_hooks/"));
-  assert.ok(pbItem.indexOf("pb_hooks/") < pbItem.indexOf("app/"));
-  assert.ok(pbItem.indexOf("pb_migrations/") < pbItem.indexOf("app/"));
+  assert.match(appItem, /`app\/` must not import from `pb_hooks\/`, `pb_migrations\/`, `test\/` or `scripts\/`/);
+  assert.match(pbItem, /`pb_hooks\/` and `pb_migrations\/` must not import from `app\/`/);
+  const testItem = items.find((i) => i.includes(`\`${RULE_TEST}\``));
+  assert.match(testItem, /non-test modules must not import test files \(`\*\.test\.\*`\)/);
 });
 
 // AC-6.2 is covered by the unchanged "AC-8.1 AGENTS.md documents the pre-push routine" test in test/quality-config.test.js.
@@ -288,9 +289,27 @@ test("a source directory named build, out or coverage is still scanned", async (
 });
 
 test("generated root directories are not scanned", async (t) => {
-  const dir = fixture(t, { "pb_hooks/x.js": "", "backups/app/a.ts": 'import "../../pb_hooks/x.js";\n', "pb_data/app/b.ts": 'import "../../pb_hooks/x.js";\n' });
+  const files = { "pb_hooks/x.js": "" };
+  for (const d of ["backups", "pb_data", ".vercel", "quality-baseline", ".next", "coverage"]) {
+    files[`${d}/a.js`] = 'require("./b.test.js");\n';
+    files[`${d}/b.test.js`] = "";
+  }
+  const dir = fixture(t, files);
   const r = await run({ root: dir });
   assert.equal(r.status, "pass");
+  assert.deepEqual(r.violations, []);
+});
+
+test("directory imports resolved through package.json types are checked", async (t) => {
+  const dir = fixture(t, {
+    "app/page.ts": 'import type { S } from "../pb_hooks/local";\nexport type T = S;\n',
+    "pb_hooks/local/package.json": '{"types":"shapes.d.ts"}',
+    "pb_hooks/local/shapes.d.ts": "export type S = number;\n",
+  });
+  const r = await run({ root: dir });
+  assert.equal(r.status, "fail");
+  assert.equal(r.violations.length, 1);
+  assertViolation(r.violations[0], "app/page.ts", RULE_APP, "pb_hooks/local/shapes.d.ts");
 });
 
 test("a type-only import across the boundary is reported", async (t) => {

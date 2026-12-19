@@ -11,7 +11,7 @@ const ID = "architecture";
 const TITLE = "Import boundaries";
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 // node_modules at any depth, plus generated or local-only directories at the repository root.
-const EXCLUDE = "(^|/)node_modules/|^(\\.next|\\.git|coverage|out|build|backups|pb_data)/";
+const EXCLUDE = "(^|/)node_modules/|^(\\.next|\\.git|coverage|out|build|backups|pb_data|\\.vercel|quality-baseline)/";
 
 export async function run(context) {
   const root = context.root;
@@ -29,7 +29,7 @@ export async function run(context) {
     tsPreCompilationDeps: true,
     ...(existsSync(tsconfig) ? { tsConfig: { fileName: tsconfig } } : {}),
   };
-  const result = await cruise(["."], options, { mainFields: ["main"] });
+  const result = await cruise(["."], options, { mainFields: ["main", "types", "typings"] });
   const output = result.output;
   const violations = output.summary.violations.map((v) => ({
     file: v.from,
