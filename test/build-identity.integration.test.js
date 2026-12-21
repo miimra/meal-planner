@@ -190,3 +190,25 @@ test("PocketBase health preserves superuser fields alongside build identity", { 
   assert.equal(forwardedResponse.status, 200, JSON.stringify(forwardedHealth));
   assert.equal(forwardedHealth.data.possibleProxyHeader, "");
 });
+
+test("the static Next.js export builds with its pages and stylesheet", { timeout: 300_000 }, (t) => {
+  // Built in a disposable project so the checkout's out/.next are never touched and no cache is reused.
+  const project = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "export-build-")));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  for (const entry of ["app", "public", "package.json", "next.config.ts", "tsconfig.json", "postcss.config.mjs"]) {
+    if (fs.existsSync(path.join(ROOT, entry))) fs.cpSync(path.join(ROOT, entry), path.join(project, entry), { recursive: true });
+  }
+  fs.cpSync(path.join(ROOT, "node_modules"), path.join(project, "node_modules"), { recursive: true, verbatimSymlinks: true });
+  const env = { ...process.env, NODE_TEST_CONTEXT: "", NEXT_TELEMETRY_DISABLED: "1" };
+  delete env.NODE_V8_COVERAGE; // generated bundles must not enter the suite's coverage
+  const build = spawnSync("npm", ["run", "build"], { cwd: project, encoding: "utf8", env });
+  assert.equal(build.status, 0, build.stdout + "\n" + build.stderr);
+  const out = path.join(project, "out");
+  for (const file of ["index.html", "manifest.webmanifest", "week/index.html", "categories/index.html"]) {
+    assert.ok(fs.statSync(path.join(out, file)).size > 0, file);
+  }
+  const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
+  const css = /href="(\/_next\/static\/[^"]+\.css)"/.exec(html);
+  assert.ok(css, "index.html does not reference a compiled stylesheet");
+  assert.ok(fs.statSync(path.join(out, css[1])).size > 0);
+});
