@@ -203,3 +203,13 @@ test("AC-6.3 PocketBase starts with the repository hooks and migrations and logs
   assert.ok(ready, `PocketBase did not become healthy\n${logs}`);
   assert.doesNotMatch(logs, /\b(ERROR|FATAL|panic|ReferenceError|TypeError|SyntaxError|GoError)\b/, logs);
 });
+
+test("AC-9.3 the production build exports the static site on this Node", { timeout: 300_000 }, () => {
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.NODE_OPTIONS;
+  fs.rmSync(path.join(ROOT, "out"), { recursive: true, force: true });
+  const r = spawnSync("npm", ["run", "build"], { cwd: ROOT, encoding: "utf8", env });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.ok(fs.existsSync(path.join(ROOT, "out", "index.html")), "out/index.html is exported");
+});
