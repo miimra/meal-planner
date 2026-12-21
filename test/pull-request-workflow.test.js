@@ -62,7 +62,8 @@ const script = (s) => {
 };
 // Step-level keys only: `- key:` on the marker line or `key:` at the step's own indent.
 const field = (s, key) => {
-  const m = new RegExp(`^(?: {6}- | {8})${key}: (.+)$`, "m").exec(s);
+  // A key may be written bare or quoted in YAML.
+  const m = new RegExp(`^(?: {6}- | {8})(?:${key}|'${key}'|"${key}"): (.+)$`, "m").exec(s);
   return m && m[1].trim().replace(/^(['"])(.*)\1$/, "$2");
 };
 // Inputs of the step's own `with:` mapping, never the env or other mappings.
@@ -450,6 +451,12 @@ test("AC-7.2 the pinning check rejects unpinned references, including the former
   const decoy = text.replace("      - uses: actions/checkout@", "      - name: Checkout uses: actions/checkout@v7.0.1 here\n        uses: actions/checkout@main\n      - uses: actions/checkout@");
   assert.notEqual(decoy, text);
   assert.throws(() => assertActionsPinned(decoy), assert.AssertionError);
+  // A quoted `uses` key is still a reference and must be pinned.
+  for (const key of ["'uses'", '"uses"']) {
+    const quoted = text.replace("      - uses: actions/checkout@", `      - ${key}: actions/checkout@main\n      - uses: actions/checkout@`);
+    assert.notEqual(quoted, text);
+    assert.throws(() => assertActionsPinned(quoted), assert.AssertionError, key);
+  }
 });
 
 test("AC-1.1 both jobs set up Node 26 and no other node-version exists", () => {
@@ -480,16 +487,16 @@ test("AC-6.1 PocketBase is downloaded and exposed before npm test and cannot be 
   assert.equal(field(step, "continue-on-error"), null);
   assert.equal(field(step, "if"), null);
   const sh = script(step);
-  assert.match(sh, /--fail/);
-  assert.ok(sh.includes("releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"));
   // Download and extraction together: the archive curl writes is the archive unzip reads, and it is
   // extracted next to POCKETBASE_BIN, which is then made executable.
   const joined = sh.replace(/\\\n\s*/g, " ");
   const curl = /^curl (.*)$/m.exec(joined);
   assert.ok(curl, "the script runs curl");
+  const args = curl[1].split(/\s+/).map((a) => a.replace(/^"(.*)"$/, "$1"));
+  assert.ok(args.includes("--fail"), "this curl invocation uses --fail");
   const out = /--output (\S+)/.exec(curl[1]);
   assert.ok(out, "curl writes the archive to a file");
-  assert.ok(curl[1].includes("releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"));
+  assert.ok(args.includes("https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"), "curl downloads the complete pinned URL");
   assert.ok(joined.split("\n").indexOf(curl[0]) < joined.split("\n").findIndex((l) => l.startsWith("unzip ")));
   assert.match(joined, new RegExp(`^unzip -q ${out[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} pocketbase -d "\\$\\(dirname "\\$POCKETBASE_BIN"\\)"$`, "m"));
   assert.match(joined, /^chmod \+x "\$POCKETBASE_BIN"$/m);

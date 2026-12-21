@@ -167,6 +167,17 @@ test("AC-3.5 test files do not count towards either total", async (t) => {
   assert.equal(low.status, "fail");
 });
 
+test("AC-3.6 a regression on a retained source record under a test-named directory still fails", async (t) => {
+  // app/test/page.tsx is application code (Node's matcher omits only js/ts-family files), so losing its coverage counts.
+  const r = await go(t, {
+    head: lcov({ "app/page.tsx": seq(100, 100), "app/test/page.tsx": seq(100, 0) }),
+    base: lcov({ "app/page.tsx": seq(100, 100), "app/test/page.tsx": seq(100, 100) }),
+    changes: [chg("app/page.tsx", range(1, 100))],
+  });
+  assert.equal(r.status, "fail");
+  assert.equal(r.violations.filter((v) => !v.line).length, 1);
+});
+
 test("AC-3.4 changed-line and total failures are both reported", async (t) => {
   const r = await go(t, { head: lcov({ "src/a.js": seq(100, 50) }), base: lcov({ "src/a.js": seq(100, 80) }), changes: [chg("src/a.js", range(41, 60))] });
   assert.equal(r.status, "fail");
