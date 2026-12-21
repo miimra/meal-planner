@@ -81,25 +81,20 @@ test("AC-2.1 the check passes on the real repository", async () => {
 });
 
 test("AC-2.2 the runner discovers the architecture check", (t) => {
-  const dir = fixture(t, {
-    ".dependency-cruiser.cjs": read(".dependency-cruiser.cjs"),
-    "quality/run.mjs": read("quality/run.mjs"),
-    "quality/limits.json": read("quality/limits.json"),
-    "quality/checks/architecture.mjs": read("quality/checks/architecture.mjs"),
-    "app/page.ts": "export const a = 1;\n",
-  });
-  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "dir");
+  // The runner reads git history through GIT_DIR, so a throwaway repository stands in for the checkout.
+  const repoDir = fixture(t, { "README.md": "base\n" });
   for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "T"], ["add", "-A"], ["commit", "-qm", "base"]]) {
-    const g = spawnSync("git", args, { cwd: dir, encoding: "utf8", env: cleanEnv() });
+    const g = spawnSync("git", args, { cwd: repoDir, encoding: "utf8", env: cleanEnv() });
     assert.equal(g.status, 0, g.stderr);
   }
-  const env = { ...cleanEnv(), QUALITY_BASE: "main" };
+  const env = { ...cleanEnv(), GIT_DIR: path.join(repoDir, ".git"), QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
-  const child = spawnSync("node", ["quality/run.mjs"], { cwd: dir, env, encoding: "utf8" });
+  fs.rmSync(path.join(ROOT, "quality-report.json"), { force: true });
+  const child = spawnSync("node", ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
   assert.equal(child.error, undefined);
   assert.equal(child.signal, null);
   assert.notEqual(child.status, null);
-  const report = JSON.parse(fs.readFileSync(path.join(dir, "quality-report.json"), "utf8"));
+  const report = JSON.parse(read("quality-report.json"));
   const entries = report.checks.filter((c) => c.id === "architecture");
   assert.equal(entries.length, 1);
   assert.equal(entries[0].status, "pass");
