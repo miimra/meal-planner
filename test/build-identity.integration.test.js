@@ -183,3 +183,19 @@ test("PocketBase health preserves superuser fields alongside build identity", { 
   assert.equal(forwardedResponse.status, 200, JSON.stringify(forwardedHealth));
   assert.equal(forwardedHealth.data.possibleProxyHeader, "");
 });
+
+test("the static Next.js export builds with its pages and stylesheet", { timeout: 300_000 }, () => {
+  fs.rmSync(path.join(ROOT, "out"), { recursive: true, force: true });
+  const build = spawnSync(process.execPath, [path.join(ROOT, "node_modules/next/dist/bin/next"), "build"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env: { ...process.env, NODE_TEST_CONTEXT: "", NEXT_TELEMETRY_DISABLED: "1" },
+  });
+  assert.equal(build.status, 0, build.stdout + "\n" + build.stderr);
+  for (const file of ["index.html", "manifest.webmanifest"]) assert.ok(fs.existsSync(path.join(ROOT, "out", file)), file);
+  for (const dir of ["week", "categories"]) assert.ok(fs.statSync(path.join(ROOT, "out", dir)).isDirectory(), dir);
+  const html = fs.readFileSync(path.join(ROOT, "out/index.html"), "utf8");
+  const css = /href="(\/_next\/static\/[^"]+\.css)"/.exec(html);
+  assert.ok(css, "index.html does not reference a compiled stylesheet");
+  assert.ok(fs.statSync(path.join(ROOT, "out", css[1])).size > 0);
+});

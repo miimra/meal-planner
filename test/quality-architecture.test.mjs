@@ -37,13 +37,25 @@ function cleanEnv() {
   return env;
 }
 
+function git(dir, ...args) {
+  const g = spawnSync("git", args, { cwd: dir, encoding: "utf8", env: cleanEnv() });
+  assert.equal(g.status, 0, g.stderr);
+}
+
+// A throwaway repository with one commit on main, so nothing depends on the checkout's git metadata.
+function gitRepo(t, files) {
+  const dir = fixture(t, files);
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "T"], ["add", "-A"], ["commit", "-qm", "base"]]) git(dir, ...args);
+  return dir;
+}
+
 function assertViolation(v, file, rule, imported) {
   assert.equal(v.file, file);
   assert.ok(v.message.includes(rule), v.message);
   assert.ok(v.message.includes(imported), v.message);
 }
 
-test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked", () => {
+test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked", (t) => {
   const pkg = JSON.parse(read("package.json"));
   const lock = JSON.parse(read("package-lock.json"));
   const version = pkg.devDependencies["dependency-cruiser"];
@@ -52,8 +64,9 @@ test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked",
   assert.deepEqual(lock.packages[""].devDependencies, pkg.devDependencies);
   assert.equal(lock.packages["node_modules/dependency-cruiser"].version, version);
   assert.ok(fs.existsSync(path.join(ROOT, ".dependency-cruiser.cjs")));
-  const ignored = read(".gitignore").split("\n").map((l) => l.trim().replace(/^\//, "").replace(/\/$/, ""));
-  assert.ok(!ignored.some((l) => l === ".dependency-cruiser.cjs" || l === "*.cjs" || l === ".*"));
+  const repo = gitRepo(t, { ".gitignore": read(".gitignore") });
+  const ignored = spawnSync("git", ["check-ignore", "-q", ".dependency-cruiser.cjs"], { cwd: repo, env: cleanEnv() });
+  assert.equal(ignored.status, 1, ".gitignore must not ignore .dependency-cruiser.cjs");
   assert.ok(Array.isArray(config.forbidden));
 });
 
@@ -77,24 +90,23 @@ test("AC-2.1 the check passes on the real repository", async () => {
   assert.equal(r.status, "pass");
   assert.equal(typeof r.summary, "string");
   assert.ok(r.summary.length > 0);
+  assert.ok(Number(/across (\d+) modules/.exec(r.summary)?.[1]) > 0, r.summary);
   assert.deepEqual(r.violations, []);
 });
 
 test("AC-2.2 the runner discovers the architecture check", (t) => {
-  // The runner reads git history through GIT_DIR, so a throwaway repository stands in for the checkout.
-  const repoDir = fixture(t, { "README.md": "base\n" });
-  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "T"], ["add", "-A"], ["commit", "-qm", "base"]]) {
-    const g = spawnSync("git", args, { cwd: repoDir, encoding: "utf8", env: cleanEnv() });
-    assert.equal(g.status, 0, g.stderr);
-  }
-  const env = { ...cleanEnv(), GIT_DIR: path.join(repoDir, ".git"), QUALITY_BASE: "main" };
+  // The real runner and checks run inside a throwaway repository: its report, git history and
+  // scanned tree are all the fixture's, never the checkout's.
+  const files = { "README.md": "base\n", "app/page.ts": "export const p = 1;\n", ".dependency-cruiser.cjs": read(".dependency-cruiser.cjs"), "quality/limits.json": read("quality/limits.json") };
+  for (const f of ["run.mjs", ...fs.readdirSync(path.join(ROOT, "quality/checks")).map((c) => `checks/${c}`)]) files[`quality/${f}`] = read(`quality/${f}`);
+  const repo = gitRepo(t, files);
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(repo, "node_modules"));
+  const env = { ...cleanEnv(), QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
-  fs.rmSync(path.join(ROOT, "quality-report.json"), { force: true });
-  const child = spawnSync("node", ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
+  const child = spawnSync("node", ["quality/run.mjs"], { cwd: repo, env, encoding: "utf8" });
   assert.equal(child.error, undefined);
   assert.equal(child.signal, null);
-  assert.notEqual(child.status, null);
-  const report = JSON.parse(read("quality-report.json"));
+  const report = JSON.parse(fs.readFileSync(path.join(repo, "quality-report.json"), "utf8"));
   const entries = report.checks.filter((c) => c.id === "architecture");
   assert.equal(entries.length, 1);
   assert.equal(entries[0].status, "pass");
