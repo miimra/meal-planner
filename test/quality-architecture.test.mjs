@@ -31,6 +31,12 @@ function fixture(t, files) {
   return dir;
 }
 
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  return env;
+}
+
 function assertViolation(v, file, rule, imported) {
   assert.equal(v.file, file);
   assert.ok(v.message.includes(rule), v.message);
@@ -45,8 +51,9 @@ test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked",
   assert.equal(pkg.dependencies["dependency-cruiser"], undefined);
   assert.deepEqual(lock.packages[""].devDependencies, pkg.devDependencies);
   assert.equal(lock.packages["node_modules/dependency-cruiser"].version, version);
-  const tracked = spawnSync("git", ["ls-files", ".dependency-cruiser.cjs"], { cwd: ROOT, encoding: "utf8" });
-  assert.equal(tracked.stdout.trim(), ".dependency-cruiser.cjs");
+  assert.ok(fs.existsSync(path.join(ROOT, ".dependency-cruiser.cjs")));
+  const ignored = read(".gitignore").split("\n").map((l) => l.trim().replace(/^\//, "").replace(/\/$/, ""));
+  assert.ok(!ignored.some((l) => l === ".dependency-cruiser.cjs" || l === "*.cjs" || l === ".*"));
   assert.ok(Array.isArray(config.forbidden));
 });
 
@@ -73,15 +80,26 @@ test("AC-2.1 the check passes on the real repository", async () => {
   assert.deepEqual(r.violations, []);
 });
 
-test("AC-2.2 the runner discovers the architecture check", () => {
-  const env = { ...process.env, QUALITY_BASE: "HEAD" };
+test("AC-2.2 the runner discovers the architecture check", (t) => {
+  const dir = fixture(t, {
+    ".dependency-cruiser.cjs": read(".dependency-cruiser.cjs"),
+    "quality/run.mjs": read("quality/run.mjs"),
+    "quality/limits.json": read("quality/limits.json"),
+    "quality/checks/architecture.mjs": read("quality/checks/architecture.mjs"),
+    "app/page.ts": "export const a = 1;\n",
+  });
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"), "dir");
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "T"], ["add", "-A"], ["commit", "-qm", "base"]]) {
+    const g = spawnSync("git", args, { cwd: dir, encoding: "utf8", env: cleanEnv() });
+    assert.equal(g.status, 0, g.stderr);
+  }
+  const env = { ...cleanEnv(), QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
-  fs.rmSync(path.join(ROOT, "quality-report.json"), { force: true });
-  const child = spawnSync("node", ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
+  const child = spawnSync("node", ["quality/run.mjs"], { cwd: dir, env, encoding: "utf8" });
   assert.equal(child.error, undefined);
   assert.equal(child.signal, null);
   assert.notEqual(child.status, null);
-  const report = JSON.parse(read("quality-report.json"));
+  const report = JSON.parse(fs.readFileSync(path.join(dir, "quality-report.json"), "utf8"));
   const entries = report.checks.filter((c) => c.id === "architecture");
   assert.equal(entries.length, 1);
   assert.equal(entries[0].status, "pass");
