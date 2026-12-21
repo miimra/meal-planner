@@ -401,25 +401,80 @@ test("AC-7.2 the quality step does not depend on the download", () => {
   assert.ok(ALWAYS.test(unwrap(cond)) || cond === "");
 });
 
-test("AC-8.1 added actions are pinned", () => {
-  assert.ok(uploads.length > 0);
-  const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
-  // Plain or quoted job key, normalized to its bare name.
-  const jobId = (job) => /^ {2}((?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+")):/.exec(job)[1].replace(/^(['"])(.*)\1$/, "$2");
-  const exempt = { test: ["actions/checkout@v4", "actions/setup-node@v4"], build: ["actions/checkout@v4", "actions/setup-node@v4"] };
-  for (const job of allJobs) {
-    const id = jobId(job);
+const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
+// Every `uses:` reference of every job must be pinned to a SHA or an exact release.
+function assertActionsPinned(workflowText) {
+  const jobs = workflowText
+    .slice(workflowText.indexOf("\njobs:") + 1)
+    .split(/\n(?=  (?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+"):[ \t]*(?:#.*)?\n)/)
+    .slice(1);
+  let seen = 0;
+  for (const job of jobs) {
     const header = job.split("\n    steps:")[0];
     const jobUses = /^ {4}uses: (\S+)/m.exec(header);
-    if (jobUses) assert.match(jobUses[1], PINNED);
-    steps(job).forEach((s, i) => {
+    if (jobUses) {
+      seen++;
+      assert.match(jobUses[1], PINNED);
+    }
+    for (const s of steps(job)) {
       const u = /uses: (\S+)/.exec(s);
-      if (!u) return;
-      // Only the original checkout (step 0) and setup-node (step 1) of the two original jobs keep their major tag.
-      if (exempt[id] && exempt[id][i] === u[1]) return;
+      if (!u) continue;
+      seen++;
       assert.match(u[1], PINNED);
-    });
+    }
   }
+  return seen;
+}
+
+test("AC-8.1 added actions are pinned", () => {
+  assert.ok(uploads.length > 0);
+  assert.equal(assertActionsPinned(text), 7);
+});
+
+test("AC-7.2 the pinning check rejects unpinned references, including the former exemptions", () => {
+  assert.doesNotThrow(() => assertActionsPinned(text));
+  const setupNode = /actions\/setup-node@\S+/;
+  const checkout = /actions\/checkout@\S+/;
+  assert.throws(() => assertActionsPinned(text.replace(setupNode, "actions/setup-node@v6")), assert.AssertionError);
+  assert.throws(() => assertActionsPinned(text.replace(checkout, "actions/checkout@main")), assert.AssertionError);
+  // The build job's setup-node (the second occurrence) is checked too.
+  const second = text.replace(setupNode, "$&@@").replace(setupNode, "actions/setup-node@v7").replace("@@", "");
+  assert.throws(() => assertActionsPinned(second), assert.AssertionError);
+});
+
+test("AC-1.1 both jobs set up Node 26 and no other node-version exists", () => {
+  for (const job of [testJob, buildJob]) {
+    const nodes = steps(job).filter((s) => /uses: actions\/setup-node@/.test(s));
+    assert.equal(nodes.length, 1);
+    assert.equal(input(nodes[0], "node-version"), "26");
+  }
+  const all = [...text.matchAll(/node-version: (.+)/g)];
+  assert.equal(all.length, 2);
+  for (const m of all) assert.equal(m[1].trim(), "26");
+});
+
+test("AC-3.1 the Test job sets up Python 3.15.3 exactly", () => {
+  const py = testSteps.filter((s) => /uses: actions\/setup-python@/.test(s));
+  assert.equal(py.length, 1);
+  assert.equal(input(py[0], "python-version").replace(/["']/g, ""), "3.15.3");
+  const all = [...text.matchAll(/python-version: (.+)/g)];
+  assert.equal(all.length, 1);
+  assert.equal(all[0][1].trim().replace(/["']/g, ""), "3.15.3");
+});
+
+test("AC-6.1 PocketBase is downloaded and exposed before npm test and cannot be skipped", () => {
+  const install = testSteps.findIndex((s) => field(s, "name") === "Install PocketBase");
+  const npmTest = testSteps.findIndex((s) => run(s) === "npm test");
+  assert.ok(install >= 0 && npmTest > install);
+  const step = testSteps[install];
+  assert.equal(field(step, "continue-on-error"), null);
+  assert.equal(field(step, "if"), null);
+  const sh = script(step);
+  assert.match(sh, /--fail/);
+  assert.ok(sh.includes("releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"));
+  assert.match(sh, /"\$POCKETBASE_BIN"/);
+  assert.match(testJob, /^ {6}POCKETBASE_VERSION: 0\.40\.6$/m);
+  assert.match(testJob, /^ {6}POCKETBASE_BIN: \$\{\{ github\.workspace \}\}\/\.pocketbase\/pocketbase$/m);
 });
 
 test("AC-8.2 installed tools are pinned", () => {
