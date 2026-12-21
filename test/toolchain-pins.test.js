@@ -204,12 +204,23 @@ test("AC-6.3 PocketBase starts with the repository hooks and migrations and logs
   assert.doesNotMatch(logs, /\b(ERROR|FATAL|panic|ReferenceError|TypeError|SyntaxError|GoError)\b/, logs);
 });
 
-test("AC-9.3 the production build exports the static site on this Node", { timeout: 300_000 }, () => {
+test("AC-9.3 the production build exports the static site on this Node", { timeout: 300_000 }, (t) => {
+  // Build in a temporary copy so the build's own chunks never enter this run's coverage report.
+  const copy = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pin-build-"));
+  t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
+  const files = spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(files.status, 0, files.stderr);
+  for (const f of files.stdout.split("\0").filter(Boolean)) {
+    if (!fs.existsSync(path.join(ROOT, f))) continue;
+    fs.mkdirSync(path.dirname(path.join(copy, f)), { recursive: true });
+    fs.copyFileSync(path.join(ROOT, f), path.join(copy, f));
+  }
+  fs.cpSync(path.join(ROOT, "node_modules"), path.join(copy, "node_modules"), { recursive: true, verbatimSymlinks: true });
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;
   delete env.NODE_OPTIONS;
-  fs.rmSync(path.join(ROOT, "out"), { recursive: true, force: true });
-  const r = spawnSync("npm", ["run", "build"], { cwd: ROOT, encoding: "utf8", env });
+  delete env.NODE_V8_COVERAGE;
+  const r = spawnSync("npm", ["run", "build"], { cwd: copy, encoding: "utf8", env });
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(fs.existsSync(path.join(ROOT, "out", "index.html")), "out/index.html is exported");
+  assert.ok(fs.existsSync(path.join(copy, "out", "index.html")), "out/index.html is exported");
 });
