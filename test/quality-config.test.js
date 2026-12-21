@@ -29,12 +29,12 @@ test("AC-7.2 added devDependencies are exact and the lockfile agrees", () => {
   const pkg = JSON.parse(read("package.json"));
   const lock = JSON.parse(read("package-lock.json"));
   const existing = {
-    "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    tailwindcss: "^4",
-    typescript: "^5",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    tailwindcss: "^4.3.5",
+    typescript: "^7.1.2",
   };
   for (const [name, version] of Object.entries(pkg.devDependencies)) {
     if (name in existing) assert.equal(version, existing[name]);
