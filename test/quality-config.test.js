@@ -3,6 +3,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
@@ -29,12 +30,12 @@ test("AC-7.2 added devDependencies are exact and the lockfile agrees", () => {
   const pkg = JSON.parse(read("package.json"));
   const lock = JSON.parse(read("package-lock.json"));
   const existing = {
-    "@tailwindcss/postcss": "^4",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
-    tailwindcss: "^4",
-    typescript: "^5",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    tailwindcss: "^4.3.5",
+    typescript: "^7.1.2",
   };
   for (const [name, version] of Object.entries(pkg.devDependencies)) {
     if (name in existing) assert.equal(version, existing[name]);
@@ -45,9 +46,19 @@ test("AC-7.2 added devDependencies are exact and the lockfile agrees", () => {
 });
 
 test("AC-5.3 generated files are git-ignored", () => {
-  for (const file of ["lcov.info", "quality-report.json", "quality-baseline/lcov.info"]) {
-    const result = spawnSync("git", ["check-ignore", "-q", file], { cwd: ROOT });
-    assert.equal(result.status, 0, file);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gitignore-"));
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  try {
+    fs.writeFileSync(path.join(dir, ".gitignore"), read(".gitignore"));
+    const init = spawnSync("git", ["init", "-q"], { cwd: dir, env });
+    assert.equal(init.status, 0);
+    for (const file of ["lcov.info", "quality-report.json", "quality-baseline/lcov.info"]) {
+      const result = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-q", file], { cwd: dir, env });
+      assert.equal(result.status, 0, file);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

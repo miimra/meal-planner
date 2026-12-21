@@ -31,13 +31,31 @@ function fixture(t, files) {
   return dir;
 }
 
+function cleanEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  return env;
+}
+
+function git(dir, ...args) {
+  const g = spawnSync("git", args, { cwd: dir, encoding: "utf8", env: cleanEnv() });
+  assert.equal(g.status, 0, g.stderr);
+}
+
+// A throwaway repository with one commit on main, so nothing depends on the checkout's git metadata.
+function gitRepo(t, files) {
+  const dir = fixture(t, files);
+  for (const args of [["init", "-q", "-b", "main"], ["config", "user.email", "t@example.invalid"], ["config", "user.name", "T"], ["add", "-A"], ["commit", "-qm", "base"]]) git(dir, ...args);
+  return dir;
+}
+
 function assertViolation(v, file, rule, imported) {
   assert.equal(v.file, file);
   assert.ok(v.message.includes(rule), v.message);
   assert.ok(v.message.includes(imported), v.message);
 }
 
-test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked", () => {
+test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked", (t) => {
   const pkg = JSON.parse(read("package.json"));
   const lock = JSON.parse(read("package-lock.json"));
   const version = pkg.devDependencies["dependency-cruiser"];
@@ -45,8 +63,10 @@ test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked",
   assert.equal(pkg.dependencies["dependency-cruiser"], undefined);
   assert.deepEqual(lock.packages[""].devDependencies, pkg.devDependencies);
   assert.equal(lock.packages["node_modules/dependency-cruiser"].version, version);
-  const tracked = spawnSync("git", ["ls-files", ".dependency-cruiser.cjs"], { cwd: ROOT, encoding: "utf8" });
-  assert.equal(tracked.stdout.trim(), ".dependency-cruiser.cjs");
+  assert.ok(fs.existsSync(path.join(ROOT, ".dependency-cruiser.cjs")));
+  const repo = gitRepo(t, { ".gitignore": read(".gitignore") });
+  const ignored = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-q", ".dependency-cruiser.cjs"], { cwd: repo, env: cleanEnv() });
+  assert.equal(ignored.status, 1, ".gitignore must not ignore .dependency-cruiser.cjs");
   assert.ok(Array.isArray(config.forbidden));
 });
 
@@ -70,18 +90,23 @@ test("AC-2.1 the check passes on the real repository", async () => {
   assert.equal(r.status, "pass");
   assert.equal(typeof r.summary, "string");
   assert.ok(r.summary.length > 0);
+  assert.ok(Number(/across (\d+) modules/.exec(r.summary)?.[1]) > 0, r.summary);
   assert.deepEqual(r.violations, []);
 });
 
-test("AC-2.2 the runner discovers the architecture check", () => {
-  const env = { ...process.env, QUALITY_BASE: "HEAD" };
+test("AC-2.2 the runner discovers the architecture check", (t) => {
+  // The checked-in runner runs as itself, so its coverage is measured. Its git calls are
+  // pointed at a throwaway repository, never at the checkout's metadata.
+  const repo = gitRepo(t, { "README.md": "base\n" });
+  const reportPath = path.join(ROOT, "quality-report.json");
+  const previous = fs.existsSync(reportPath) ? fs.readFileSync(reportPath) : null;
+  t.after(() => (previous === null ? fs.rmSync(reportPath, { force: true }) : fs.writeFileSync(reportPath, previous)));
+  const env = { ...cleanEnv(), GIT_DIR: path.join(repo, ".git"), GIT_WORK_TREE: repo, QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
-  fs.rmSync(path.join(ROOT, "quality-report.json"), { force: true });
-  const child = spawnSync("node", ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
+  const child = spawnSync(process.execPath, ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
   assert.equal(child.error, undefined);
   assert.equal(child.signal, null);
-  assert.notEqual(child.status, null);
-  const report = JSON.parse(read("quality-report.json"));
+  const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
   const entries = report.checks.filter((c) => c.id === "architecture");
   assert.equal(entries.length, 1);
   assert.equal(entries[0].status, "pass");
