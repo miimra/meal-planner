@@ -11,10 +11,12 @@ const ROOT = path.resolve(__dirname, "..");
 const WORKFLOWS = path.join(ROOT, ".github", "workflows");
 const text = fs.readFileSync(path.join(WORKFLOWS, "pull-request.yml"), "utf8");
 
-const allJobs = text
-  .slice(text.indexOf("\njobs:") + 1)
+// The one entry point that cuts a workflow's text into its jobs; the real file and every mutated copy use it.
+const splitJobs = (workflowText) => workflowText
+  .slice(workflowText.indexOf("\njobs:") + 1)
   .split(/\n(?=  (?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+"):[ \t]*(?:#.*)?\n)/)
   .slice(1);
+const allJobs = splitJobs(text);
 
 function jobText(name) {
   const jobs = allJobs;
@@ -405,19 +407,19 @@ test("AC-7.2 the quality step does not depend on the download", () => {
 const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
 // Every `uses:` reference of every job must be pinned to a SHA or an exact release.
 function assertActionsPinned(workflowText) {
-  const jobs = workflowText
-    .slice(workflowText.indexOf("\njobs:") + 1)
-    .split(/\n(?=  (?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+"):[ \t]*(?:#.*)?\n)/)
-    .slice(1);
+  // Only block-style YAML is understood; anything else could hide a reference, so it is rejected.
+  assert.doesNotMatch(workflowText, /^jobs:[ \t]*[^\s#]/m, "flow-style jobs are not supported");
   let seen = 0;
-  for (const job of jobs) {
+  for (const job of splitJobs(workflowText)) {
     const header = job.split("\n    steps:")[0];
-    const jobUses = /^ {4}uses: (\S+)/m.exec(header);
+    assert.doesNotMatch(job, /^ {4}steps:[ \t]*[^\s#]/m, "flow-style steps are not supported");
+    const jobUses = /^ {4}(?:uses|'uses'|"uses"):[ \t]*(\S+)/m.exec(header);
     if (jobUses) {
       seen++;
-      assert.match(jobUses[1], PINNED);
+      assert.match(jobUses[1].replace(/^(['"])(.*)\1$/, "$2"), PINNED);
     }
     for (const s of steps(job)) {
+      assert.match(s, /^ {6}- (?![{\[])/, "flow-style steps are not supported");
       // The step's own `uses:` key, not a `uses:` that merely appears inside a name or comment.
       const u = field(s, "uses");
       if (!u) continue;
@@ -451,6 +453,14 @@ test("AC-7.2 the pinning check rejects unpinned references, including the former
   const decoy = text.replace("      - uses: actions/checkout@", "      - name: Checkout uses: actions/checkout@v7.0.1 here\n        uses: actions/checkout@main\n      - uses: actions/checkout@");
   assert.notEqual(decoy, text);
   assert.throws(() => assertActionsPinned(decoy), assert.AssertionError);
+  // Flow-style steps and jobs cannot be read, so they are rejected rather than skipped.
+  assert.throws(() => assertActionsPinned(text.replace("      - uses: actions/checkout@", "      - { uses: actions/checkout@main }\n      - uses: actions/checkout@")), assert.AssertionError, "flow-style step");
+  assert.throws(() => assertActionsPinned(text.replace("\n    steps:\n", "\n    steps: [{ uses: actions/checkout@main }]\n    xsteps:\n")), assert.AssertionError, "flow-style steps");
+  for (const key of ["uses", "'uses'", '"uses"']) {
+    const reusable = text.replace(testJob, testJob.replace(/^[^\n]*\n/, `$&    ${key}: octo/repo/.github/workflows/w.yml@main\n`));
+    assert.notEqual(reusable, text);
+    assert.throws(() => assertActionsPinned(reusable), assert.AssertionError, `job ${key}`);
+  }
   // A quoted `uses` key is still a reference and must be pinned.
   for (const key of ["'uses'", '"uses"']) {
     const quoted = text.replace("      - uses: actions/checkout@", `      - ${key}: actions/checkout@main\n      - uses: actions/checkout@`);
@@ -461,7 +471,7 @@ test("AC-7.2 the pinning check rejects unpinned references, including the former
 
 test("AC-1.1 both jobs set up Node 26 and no other node-version exists", () => {
   for (const job of [testJob, buildJob]) {
-    const nodes = steps(job).filter((s) => /uses: actions\/setup-node@/.test(s));
+    const nodes = steps(job).filter((s) => (field(s, "uses") || "").startsWith("actions/setup-node@"));
     assert.equal(nodes.length, 1);
     assert.equal(input(nodes[0], "node-version"), "26");
   }
@@ -471,7 +481,7 @@ test("AC-1.1 both jobs set up Node 26 and no other node-version exists", () => {
 });
 
 test("AC-3.1 the Test job sets up Python 3.15.3 exactly", () => {
-  const py = testSteps.filter((s) => /uses: actions\/setup-python@/.test(s));
+  const py = testSteps.filter((s) => (field(s, "uses") || "").startsWith("actions/setup-python@"));
   assert.equal(py.length, 1);
   assert.equal(input(py[0], "python-version").replace(/["']/g, ""), "3.15.3");
   const all = [...text.matchAll(/python-version: (.+)/g)];
@@ -490,7 +500,8 @@ test("AC-6.1 PocketBase is downloaded and exposed before npm test and cannot be 
   // Download and extraction together: the archive curl writes is the archive unzip reads, and it is
   // extracted next to POCKETBASE_BIN, which is then made executable.
   const joined = sh.replace(/\\\n\s*/g, " ");
-  const curl = /^curl (.*)$/m.exec(joined);
+  // Only the executable part of the line counts: a trailing shell comment is not an argument.
+  const curl = /^curl (.*)$/m.exec(joined.replace(/^([^\n#]*?)[ \t]+#.*$/gm, "$1"));
   assert.ok(curl, "the script runs curl");
   const args = curl[1].split(/\s+/).map((a) => a.replace(/^"(.*)"$/, "$1"));
   assert.ok(args.includes("--fail"), "this curl invocation uses --fail");

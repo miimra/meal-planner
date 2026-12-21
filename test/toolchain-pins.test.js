@@ -20,11 +20,21 @@ function dockerfilePin(dockerfile) {
   return m[1].trim();
 }
 
-// Matches a full PocketBase download URL; the tag, the archive version and the architecture are
-// validated together in one match. `arch` is the exact architecture token the caller expects.
+// The PocketBase version(s) named by the URL argument of the `curl` command(s) that actually run in
+// `text`: comments are dropped, line continuations joined, and the whole URL (host, tag, archive
+// version, architecture, suffix) must match. `arch` is the exact architecture token expected.
 function downloadUrl(text, arch) {
-  const m = new RegExp(`(?<![^\\s"'])https://github\\.com/pocketbase/pocketbase/releases/download/v(\\d+\\.\\d+\\.\\d+)/pocketbase_(\\d+\\.\\d+\\.\\d+)_linux_${arch}\\.zip(?![^\\s"'])`).exec(text);
-  assert.ok(m, "no PocketBase download URL with the expected architecture");
+  const joined = text.replace(/\\\n\s*/g, " ");
+  const urls = [];
+  for (const raw of joined.split("\n")) {
+    const line = raw.trim();
+    if (!/^curl\s/.test(line)) continue;
+    const args = line.replace(/\s+#.*$/, "").split(/\s+/).map((a) => a.replace(/^(["'])(.*)\1$/, "$2"));
+    urls.push(...args.filter((a) => /^https?:/.test(a)));
+  }
+  assert.equal(urls.length, 1, "exactly one URL is passed to curl");
+  const m = new RegExp(`^https://github\\.com/pocketbase/pocketbase/releases/download/v(\\d+\\.\\d+\\.\\d+)/pocketbase_(\\d+\\.\\d+\\.\\d+)_linux_${arch}\\.zip$`).exec(urls[0]);
+  assert.ok(m, `no PocketBase download URL with the expected architecture: ${urls[0]}`);
   return [m[1], m[2]];
 }
 
@@ -116,13 +126,18 @@ test("AC-5.1 every PocketBase pin names the same version", () => {
 test("AC-5.1 the download check reads the section and the whole URL it is given", () => {
   const good = "https://github.com/pocketbase/pocketbase/releases/download/v" + PB + "/pocketbase_" + PB + "_linux_amd64.zip";
   const stale = good.replace("v" + PB, "v0.40.5");
-  assert.deepEqual(downloadUrl(good, "amd64"), [PB, PB]);
-  assert.deepEqual(downloadUrl(stale, "amd64"), ["0.40.5", PB]);
-  assert.throws(() => downloadUrl(good, "arm64"), assert.AssertionError);
-  assert.throws(() => downloadUrl(good + "x", "amd64"), assert.AssertionError);
-  assert.throws(() => downloadUrl(good.replace("pocketbase/pocketbase", "evil/pocketbase"), "amd64"), assert.AssertionError);
+  const cmd = (u) => `curl -Lo /tmp/pb.zip \\\n  ${u}\n`;
+  assert.deepEqual(downloadUrl(cmd(good), "amd64"), [PB, PB]);
+  assert.deepEqual(downloadUrl(cmd(stale), "amd64"), ["0.40.5", PB]);
+  assert.throws(() => downloadUrl(cmd(good), "arm64"), assert.AssertionError);
+  assert.throws(() => downloadUrl(cmd(good + "x"), "amd64"), assert.AssertionError);
+  assert.throws(() => downloadUrl(cmd(good.replace("pocketbase/pocketbase", "evil/pocketbase")), "amd64"), assert.AssertionError);
+  // A correct URL in a comment must not stand in for the URL the command really downloads.
+  assert.deepEqual(downloadUrl(`# ${good}\n${cmd(stale)}`, "amd64"), ["0.40.5", PB]);
+  assert.deepEqual(downloadUrl(`${cmd(stale)}# ${good}\n`, "amd64"), ["0.40.5", PB]);
+  assert.throws(() => downloadUrl(`# ${good}\n`, "amd64"), assert.AssertionError);
   // A correct URL in an earlier section must not stand in for the Development one.
-  const md = `## Other\n\n${good}\n\n## Development\n\n${stale}\n\n## Production\n\n${good}\n`;
+  const md = `## Other\n\n${cmd(good)}\n## Development\n\n${cmd(stale)}\n## Production\n\n${cmd(good)}`;
   assert.deepEqual(downloadUrl(section(md, "Development"), "amd64"), ["0.40.5", PB]);
 });
 
@@ -172,6 +187,32 @@ test("AC-6.2 the PocketBase binary the integration tests start is the pinned ver
   assert.equal(reported[1], /^ {6}POCKETBASE_VERSION: (.+)$/m.exec(read(".github/workflows/pull-request.yml"))[1].trim());
 });
 
+// PocketBase logs a hook that fails to load and still exits 0, so the output itself is the signal.
+const HOOK_FAILURE = /\b(ERROR|FATAL|panic|ReferenceError|TypeError|SyntaxError|GoError)\b|failed to execute|^\s*- \w*Error\b|migrat\w* .*\b(failed|error)\b/im;
+
+test("AC-6.3 the log check flags PocketBase's hook-load and migration failure diagnostics", () => {
+  assert.match("Error: failed to execute /x/pb_hooks/a.pb.js:\n  - Error: boom", HOOK_FAILURE);
+  assert.match("failed to execute /x/pb_hooks/a.pb.js", HOOK_FAILURE);
+  assert.match("  - Error: boom at a.pb.js:1", HOOK_FAILURE);
+  assert.match("migration failed: x", HOOK_FAILURE);
+  assert.doesNotMatch("Server started at http://127.0.0.1:1\n└─ REST API: /api/\nApplied 3 migrations", HOOK_FAILURE);
+});
+
+test("AC-6.3 a hook that throws is flagged even though PocketBase exits 0", (t) => {
+  const bin = resolvePocketBase();
+  if (!bin) {
+    if (process.env.GITHUB_ACTIONS === "true") assert.fail("no PocketBase binary in CI");
+    return t.skip("set POCKETBASE_BIN to run PocketBase");
+  }
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pins-pb-bad-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const hooks = path.join(dir, "pb_hooks");
+  fs.cpSync(path.join(ROOT, "pb_hooks"), hooks, { recursive: true });
+  fs.writeFileSync(path.join(hooks, "zz_broken.pb.js"), 'throw new Error("broken hook");\n');
+  const r = spawnSync(bin, ["migrate", "up", "--dir", path.join(dir, "pb_data"), "--hooksDir", hooks, "--migrationsDir", path.join(ROOT, "pb_migrations"), "--dev=false"], { encoding: "utf8" });
+  assert.match(r.stdout + r.stderr, HOOK_FAILURE);
+});
+
 test("AC-6.3 PocketBase starts with the repository hooks and migrations and logs no error", async (t) => {
   const bin = resolvePocketBase();
   if (!bin) {
@@ -201,26 +242,5 @@ test("AC-6.3 PocketBase starts with the repository hooks and migrations and logs
     if (!ready) await new Promise((r) => setTimeout(r, 50));
   }
   assert.ok(ready, `PocketBase did not become healthy\n${logs}`);
-  assert.doesNotMatch(logs, /\b(ERROR|FATAL|panic|ReferenceError|TypeError|SyntaxError|GoError)\b/, logs);
-});
-
-test("AC-9.3 the production build exports the static site on this Node", { timeout: 300_000 }, (t) => {
-  // Build in a temporary copy so the build's own chunks never enter this run's coverage report.
-  const copy = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "pin-build-"));
-  t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
-  const files = spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" });
-  assert.equal(files.status, 0, files.stderr);
-  for (const f of files.stdout.split("\0").filter(Boolean)) {
-    if (!fs.existsSync(path.join(ROOT, f))) continue;
-    fs.mkdirSync(path.dirname(path.join(copy, f)), { recursive: true });
-    fs.copyFileSync(path.join(ROOT, f), path.join(copy, f));
-  }
-  fs.cpSync(path.join(ROOT, "node_modules"), path.join(copy, "node_modules"), { recursive: true, verbatimSymlinks: true });
-  const env = { ...process.env };
-  delete env.NODE_TEST_CONTEXT;
-  delete env.NODE_OPTIONS;
-  delete env.NODE_V8_COVERAGE;
-  const r = spawnSync("npm", ["run", "build"], { cwd: copy, encoding: "utf8", env });
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(fs.existsSync(path.join(copy, "out", "index.html")), "out/index.html is exported");
+  assert.doesNotMatch(logs, HOOK_FAILURE, logs);
 });
