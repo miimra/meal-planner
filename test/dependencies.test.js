@@ -7,8 +7,8 @@ const pkg = read('package.json');
 const lock = read('package-lock.json');
 const specs = { ...pkg.dependencies, ...pkg.devDependencies };
 
-const SPEC = /^([\^~]?)(\d+)\.(\d+)\.(\d+)$/;
-const VERSION = /^(\d+)\.(\d+)\.(\d+)(-.+)?$/;
+const SPEC = /^([\^~]?)(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-.+)?$/;
 
 function parseSpec(name, spec) {
   const m = SPEC.exec(spec);
@@ -78,6 +78,12 @@ test('locked versions satisfy every direct specifier', () => {
     assert.ok(entry, `${name} missing from the lock`);
     assert.ok(satisfies(parseVersion(name, entry.version), parseSpec(name, spec)), `${name} ${entry.version} does not satisfy ${spec}`);
   }
+});
+
+test('malformed numeric components are rejected like npm does', () => {
+  assert.throws(() => parseVersion('x', '04.3.5'));
+  assert.throws(() => parseVersion('x', '4.03.5'));
+  assert.throws(() => parseSpec('x', '^4.3.05'));
 });
 
 test('satisfaction rejects prereleases, tilde overshoot and exact mismatches', () => {

@@ -65,7 +65,7 @@ test("AC-1.1 dependency-cruiser is pinned, locked and the rule file is tracked",
   assert.equal(lock.packages["node_modules/dependency-cruiser"].version, version);
   assert.ok(fs.existsSync(path.join(ROOT, ".dependency-cruiser.cjs")));
   const repo = gitRepo(t, { ".gitignore": read(".gitignore") });
-  const ignored = spawnSync("git", ["check-ignore", "-q", ".dependency-cruiser.cjs"], { cwd: repo, env: cleanEnv() });
+  const ignored = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-q", ".dependency-cruiser.cjs"], { cwd: repo, env: cleanEnv() });
   assert.equal(ignored.status, 1, ".gitignore must not ignore .dependency-cruiser.cjs");
   assert.ok(Array.isArray(config.forbidden));
 });
@@ -95,18 +95,18 @@ test("AC-2.1 the check passes on the real repository", async () => {
 });
 
 test("AC-2.2 the runner discovers the architecture check", (t) => {
-  // The real runner and checks run inside a throwaway repository: its report, git history and
-  // scanned tree are all the fixture's, never the checkout's.
-  const files = { "README.md": "base\n", "app/page.ts": "export const p = 1;\n", ".dependency-cruiser.cjs": read(".dependency-cruiser.cjs"), "quality/limits.json": read("quality/limits.json") };
-  for (const f of ["run.mjs", ...fs.readdirSync(path.join(ROOT, "quality/checks")).map((c) => `checks/${c}`)]) files[`quality/${f}`] = read(`quality/${f}`);
-  const repo = gitRepo(t, files);
-  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(repo, "node_modules"));
-  const env = { ...cleanEnv(), QUALITY_BASE: "main" };
+  // The checked-in runner runs as itself, so its coverage is measured. Its git calls are
+  // pointed at a throwaway repository, never at the checkout's metadata.
+  const repo = gitRepo(t, { "README.md": "base\n" });
+  const reportPath = path.join(ROOT, "quality-report.json");
+  const previous = fs.existsSync(reportPath) ? fs.readFileSync(reportPath) : null;
+  t.after(() => (previous === null ? fs.rmSync(reportPath, { force: true }) : fs.writeFileSync(reportPath, previous)));
+  const env = { ...cleanEnv(), GIT_DIR: path.join(repo, ".git"), GIT_WORK_TREE: repo, QUALITY_BASE: "main" };
   delete env.NODE_TEST_CONTEXT;
-  const child = spawnSync("node", ["quality/run.mjs"], { cwd: repo, env, encoding: "utf8" });
+  const child = spawnSync(process.execPath, ["quality/run.mjs"], { cwd: ROOT, env, encoding: "utf8" });
   assert.equal(child.error, undefined);
   assert.equal(child.signal, null);
-  const report = JSON.parse(fs.readFileSync(path.join(repo, "quality-report.json"), "utf8"));
+  const report = JSON.parse(fs.readFileSync(reportPath, "utf8"));
   const entries = report.checks.filter((c) => c.id === "architecture");
   assert.equal(entries.length, 1);
   assert.equal(entries[0].status, "pass");

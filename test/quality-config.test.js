@@ -54,7 +54,7 @@ test("AC-5.3 generated files are git-ignored", () => {
     const init = spawnSync("git", ["init", "-q"], { cwd: dir, env });
     assert.equal(init.status, 0);
     for (const file of ["lcov.info", "quality-report.json", "quality-baseline/lcov.info"]) {
-      const result = spawnSync("git", ["check-ignore", "-q", file], { cwd: dir, env });
+      const result = spawnSync("git", ["-c", "core.excludesFile=/dev/null", "check-ignore", "-q", file], { cwd: dir, env });
       assert.equal(result.status, 0, file);
     }
   } finally {
