@@ -417,10 +417,11 @@ function assertActionsPinned(workflowText) {
       assert.match(jobUses[1], PINNED);
     }
     for (const s of steps(job)) {
-      const u = /uses: (\S+)/.exec(s);
+      // The step's own `uses:` key, not a `uses:` that merely appears inside a name or comment.
+      const u = field(s, "uses");
       if (!u) continue;
       seen++;
-      assert.match(u[1], PINNED);
+      assert.match(u, PINNED);
     }
   }
   return seen;
@@ -433,13 +434,22 @@ test("AC-8.1 added actions are pinned", () => {
 
 test("AC-7.2 the pinning check rejects unpinned references, including the former exemptions", () => {
   assert.doesNotThrow(() => assertActionsPinned(text));
-  const setupNode = /actions\/setup-node@\S+/;
-  const checkout = /actions\/checkout@\S+/;
-  assert.throws(() => assertActionsPinned(text.replace(setupNode, "actions/setup-node@v6")), assert.AssertionError);
-  assert.throws(() => assertActionsPinned(text.replace(checkout, "actions/checkout@main")), assert.AssertionError);
-  // The build job's setup-node (the second occurrence) is checked too.
-  const second = text.replace(setupNode, "$&@@").replace(setupNode, "actions/setup-node@v7").replace("@@", "");
-  assert.throws(() => assertActionsPinned(second), assert.AssertionError);
+  // Each former exemption (checkout and setup-node) is mutated in the Test and in the Production build job separately.
+  for (const [jobName, job] of [["Test", testJob], ["Production build", buildJob]]) {
+    for (const action of ["checkout", "setup-node"]) {
+      const re = new RegExp(`actions/${action}@\\S+`);
+      assert.match(job, re, `${jobName} uses actions/${action}`);
+      for (const bad of ["v6", "main", "v7"]) {
+        const mutated = text.replace(job, job.replace(re, `actions/${action}@${bad}`));
+        assert.notEqual(mutated, text);
+        assert.throws(() => assertActionsPinned(mutated), assert.AssertionError, `${jobName} ${action}@${bad}`);
+      }
+    }
+  }
+  // A pinned reference in a step name must not stand in for the step's real `uses:`.
+  const decoy = text.replace("      - uses: actions/checkout@", "      - name: Checkout uses: actions/checkout@v7.0.1 here\n        uses: actions/checkout@main\n      - uses: actions/checkout@");
+  assert.notEqual(decoy, text);
+  assert.throws(() => assertActionsPinned(decoy), assert.AssertionError);
 });
 
 test("AC-1.1 both jobs set up Node 26 and no other node-version exists", () => {
@@ -472,7 +482,17 @@ test("AC-6.1 PocketBase is downloaded and exposed before npm test and cannot be 
   const sh = script(step);
   assert.match(sh, /--fail/);
   assert.ok(sh.includes("releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"));
-  assert.match(sh, /"\$POCKETBASE_BIN"/);
+  // Download and extraction together: the archive curl writes is the archive unzip reads, and it is
+  // extracted next to POCKETBASE_BIN, which is then made executable.
+  const joined = sh.replace(/\\\n\s*/g, " ");
+  const curl = /^curl (.*)$/m.exec(joined);
+  assert.ok(curl, "the script runs curl");
+  const out = /--output (\S+)/.exec(curl[1]);
+  assert.ok(out, "curl writes the archive to a file");
+  assert.ok(curl[1].includes("releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"));
+  assert.ok(joined.split("\n").indexOf(curl[0]) < joined.split("\n").findIndex((l) => l.startsWith("unzip ")));
+  assert.match(joined, new RegExp(`^unzip -q ${out[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} pocketbase -d "\\$\\(dirname "\\$POCKETBASE_BIN"\\)"$`, "m"));
+  assert.match(joined, /^chmod \+x "\$POCKETBASE_BIN"$/m);
   assert.match(testJob, /^ {6}POCKETBASE_VERSION: 0\.40\.6$/m);
   assert.match(testJob, /^ {6}POCKETBASE_BIN: \$\{\{ github\.workspace \}\}\/\.pocketbase\/pocketbase$/m);
 });

@@ -150,6 +150,23 @@ test("AC-3.3 total covers all files", async (t) => {
   assert.match(r.violations[0].message, /100/);
 });
 
+test("AC-3.5 test files do not count towards either total", async (t) => {
+  // A baseline from Node 22 lists fully covered test files; a head from Node 26 does not.
+  const r = await go(t, {
+    head: lcov({ "src/a.js": seq(100, 80) }),
+    base: lcov({ "src/a.js": seq(100, 80), "test/a.test.js": seq(300, 300), "app/lib/b.test.ts": seq(300, 300), "pb_hooks/c.test.js": seq(300, 300) }),
+    changes: [chg("src/a.js", range(1, 80))],
+  });
+  assert.equal(r.status, "pass");
+  assert.deepEqual(r.violations, []);
+  const low = await go(t, {
+    head: lcov({ "src/a.js": seq(100, 70) }),
+    base: lcov({ "src/a.js": seq(100, 80), "test/a.test.js": seq(300, 300) }),
+    changes: [chg("src/a.js", range(1, 70))],
+  });
+  assert.equal(low.status, "fail");
+});
+
 test("AC-3.4 changed-line and total failures are both reported", async (t) => {
   const r = await go(t, { head: lcov({ "src/a.js": seq(100, 50) }), base: lcov({ "src/a.js": seq(100, 80) }), changes: [chg("src/a.js", range(41, 60))] });
   assert.equal(r.status, "fail");
