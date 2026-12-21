@@ -165,3 +165,26 @@ test("AC-6.2 the PocketBase binary the integration tests start is the pinned ver
   assert.equal(reported[1], PB);
   assert.equal(reported[1], /^ {6}POCKETBASE_VERSION: (.+)$/m.exec(read(".github/workflows/pull-request.yml"))[1].trim());
 });
+
+test("AC-1.2 the npm test script's Node flags run on the Node 26 runtime", (t) => {
+  assert.match(process.version, /^v26\./);
+  const script = JSON.parse(read("package.json")).scripts.test;
+  const flags = script.replace(/^node\s+/, "").split(/\s+/).filter((f) => f && !f.startsWith("--test-reporter-destination") && !f.startsWith("--test-reporter="));
+  assert.ok(flags.includes("--experimental-strip-types") && flags.includes("--experimental-test-coverage"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pins-flags-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, "sample.test.js"), 'require("node:test")("ok", () => {});\n');
+  fs.writeFileSync(path.join(dir, "dep.js"), "module.exports = 1;\n");
+  const lcov = path.join(dir, "lcov.info");
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  // The script's own flags, with the reporters pointed at the temporary directory.
+  const r = spawnSync(process.execPath, [
+    ...flags, "--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=lcov", `--test-reporter-destination=${lcov}`, path.join(dir, "sample.test.js"),
+  ], { encoding: "utf8", cwd: dir, env });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /bad option/);
+  assert.match(r.stdout, /✔ ok/);
+  assert.match(r.stdout, /pass 1/);
+  assert.ok(fs.existsSync(lcov), "lcov.info is written");
+});
