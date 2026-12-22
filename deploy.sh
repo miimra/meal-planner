@@ -60,7 +60,7 @@ if [[ -z "$pocketbase_bin" || ! -x "$pocketbase_bin" ]]; then
   test_runtime="$(mktemp -d)"
   curl --fail --silent --show-error --location \
     --output "$test_runtime/pocketbase.zip" \
-    "https://github.com/pocketbase/pocketbase/releases/download/v0.39.10/pocketbase_0.39.10_linux_${pocketbase_arch}.zip"
+    "https://github.com/pocketbase/pocketbase/releases/download/v0.40.6/pocketbase_0.40.6_linux_${pocketbase_arch}.zip"
   unzip -q "$test_runtime/pocketbase.zip" pocketbase -d "$test_runtime"
   pocketbase_bin="$test_runtime/pocketbase"
 fi

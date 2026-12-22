@@ -17,16 +17,16 @@ jobs:
     name: Test
     runs-on: ubuntu-24.04
     env:
-      POCKETBASE_VERSION: 0.39.10
+      POCKETBASE_VERSION: 0.40.6
       POCKETBASE_BIN: ${{ github.workspace }}/.pocketbase/pocketbase
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           fetch-depth: 0
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
       - run: npm ci
       - name: Install PocketBase
@@ -36,19 +36,19 @@ jobs:
             "https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"
           unzip -q /tmp/pocketbase.zip pocketbase -d "$(dirname "$POCKETBASE_BIN")"
           chmod +x "$POCKETBASE_BIN"
+      - uses: actions/setup-python@v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.15.3"
+      - if: ${{ !cancelled() }}
+        run: python -m pip install -r quality/requirements.txt
       - run: npm test
       - name: Upload coverage baseline
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: coverage-baseline
           path: lcov.info
-      - uses: actions/setup-python@v5.6.0
-        if: ${{ !cancelled() }}
-        with:
-          python-version: "3.12.11"
-      - if: ${{ !cancelled() }}
-        run: python -m pip install -r quality/requirements.txt
       - name: Download coverage baseline
         if: ${{ github.event_name == 'pull_request' && !cancelled() }}
         env:
@@ -107,7 +107,7 @@ jobs:
         run: npm run quality
       - name: Upload quality report
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: quality-report
           path: quality-report.json
@@ -116,12 +116,12 @@ jobs:
     name: Production build
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
       - run: npm ci
       - run: npm run build

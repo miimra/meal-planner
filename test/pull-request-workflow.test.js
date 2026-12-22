@@ -11,10 +11,12 @@ const ROOT = path.resolve(__dirname, "..");
 const WORKFLOWS = path.join(ROOT, ".github", "workflows");
 const text = fs.readFileSync(path.join(WORKFLOWS, "pull-request.yml"), "utf8");
 
-const allJobs = text
-  .slice(text.indexOf("\njobs:") + 1)
+// The one entry point that cuts a workflow's text into its jobs; the real file and every mutated copy use it.
+const splitJobs = (workflowText) => workflowText
+  .slice(workflowText.indexOf("\njobs:") + 1)
   .split(/\n(?=  (?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+"):[ \t]*(?:#.*)?\n)/)
   .slice(1);
+const allJobs = splitJobs(text);
 
 function jobText(name) {
   const jobs = allJobs;
@@ -62,7 +64,8 @@ const script = (s) => {
 };
 // Step-level keys only: `- key:` on the marker line or `key:` at the step's own indent.
 const field = (s, key) => {
-  const m = new RegExp(`^(?: {6}- | {8})${key}: (.+)$`, "m").exec(s);
+  // A key may be written bare or quoted in YAML.
+  const m = new RegExp(`^(?: {6}- | {8})(?:${key}|'${key}'|"${key}"): (.+)$`, "m").exec(s);
   return m && m[1].trim().replace(/^(['"])(.*)\1$/, "$2");
 };
 // Inputs of the step's own `with:` mapping, never the env or other mappings.
@@ -401,25 +404,115 @@ test("AC-7.2 the quality step does not depend on the download", () => {
   assert.ok(ALWAYS.test(unwrap(cond)) || cond === "");
 });
 
+const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
+// Every `uses:` reference of every job must be pinned to a SHA or an exact release.
+function assertActionsPinned(workflowText) {
+  // Only block-style YAML is understood; anything else could hide a reference, so it is rejected.
+  assert.doesNotMatch(workflowText, /^jobs:[ \t]*[^\s#]/m, "flow-style jobs are not supported");
+  let seen = 0;
+  for (const job of splitJobs(workflowText)) {
+    const header = job.split("\n    steps:")[0];
+    assert.doesNotMatch(job, /^ {4}steps:[ \t]*[^\s#]/m, "flow-style steps are not supported");
+    const jobUses = /^ {4}(?:uses|'uses'|"uses"):[ \t]*(\S+)/m.exec(header);
+    if (jobUses) {
+      seen++;
+      assert.match(jobUses[1].replace(/^(['"])(.*)\1$/, "$2"), PINNED);
+    }
+    for (const s of steps(job)) {
+      assert.match(s, /^ {6}- (?![{\[])/, "flow-style steps are not supported");
+      // The step's own `uses:` key, not a `uses:` that merely appears inside a name or comment.
+      const u = field(s, "uses");
+      if (!u) continue;
+      seen++;
+      assert.match(u, PINNED);
+    }
+  }
+  return seen;
+}
+
 test("AC-8.1 added actions are pinned", () => {
   assert.ok(uploads.length > 0);
-  const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
-  // Plain or quoted job key, normalized to its bare name.
-  const jobId = (job) => /^ {2}((?:[A-Za-z_][\w-]*|'[^'\n]+'|"[^"\n]+")):/.exec(job)[1].replace(/^(['"])(.*)\1$/, "$2");
-  const exempt = { test: ["actions/checkout@v4", "actions/setup-node@v4"], build: ["actions/checkout@v4", "actions/setup-node@v4"] };
-  for (const job of allJobs) {
-    const id = jobId(job);
-    const header = job.split("\n    steps:")[0];
-    const jobUses = /^ {4}uses: (\S+)/m.exec(header);
-    if (jobUses) assert.match(jobUses[1], PINNED);
-    steps(job).forEach((s, i) => {
-      const u = /uses: (\S+)/.exec(s);
-      if (!u) return;
-      // Only the original checkout (step 0) and setup-node (step 1) of the two original jobs keep their major tag.
-      if (exempt[id] && exempt[id][i] === u[1]) return;
-      assert.match(u[1], PINNED);
-    });
+  assert.equal(assertActionsPinned(text), 7);
+});
+
+test("AC-7.2 the pinning check rejects unpinned references, including the former exemptions", () => {
+  assert.doesNotThrow(() => assertActionsPinned(text));
+  // Each former exemption (checkout and setup-node) is mutated in the Test and in the Production build job separately.
+  for (const [jobName, job] of [["Test", testJob], ["Production build", buildJob]]) {
+    for (const action of ["checkout", "setup-node"]) {
+      const re = new RegExp(`actions/${action}@\\S+`);
+      assert.match(job, re, `${jobName} uses actions/${action}`);
+      for (const bad of ["v6", "main", "v7"]) {
+        const mutated = text.replace(job, job.replace(re, `actions/${action}@${bad}`));
+        assert.notEqual(mutated, text);
+        assert.throws(() => assertActionsPinned(mutated), assert.AssertionError, `${jobName} ${action}@${bad}`);
+      }
+    }
   }
+  // A pinned reference in a step name must not stand in for the step's real `uses:`.
+  const decoy = text.replace("      - uses: actions/checkout@", "      - name: Checkout uses: actions/checkout@v7.0.1 here\n        uses: actions/checkout@main\n      - uses: actions/checkout@");
+  assert.notEqual(decoy, text);
+  assert.throws(() => assertActionsPinned(decoy), assert.AssertionError);
+  // Flow-style steps and jobs cannot be read, so they are rejected rather than skipped.
+  assert.throws(() => assertActionsPinned(text.replace("      - uses: actions/checkout@", "      - { uses: actions/checkout@main }\n      - uses: actions/checkout@")), assert.AssertionError, "flow-style step");
+  assert.throws(() => assertActionsPinned(text.replace("\n    steps:\n", "\n    steps: [{ uses: actions/checkout@main }]\n    xsteps:\n")), assert.AssertionError, "flow-style steps");
+  for (const key of ["uses", "'uses'", '"uses"']) {
+    const reusable = text.replace(testJob, testJob.replace(/^[^\n]*\n/, `$&    ${key}: octo/repo/.github/workflows/w.yml@main\n`));
+    assert.notEqual(reusable, text);
+    assert.throws(() => assertActionsPinned(reusable), assert.AssertionError, `job ${key}`);
+  }
+  // A quoted `uses` key is still a reference and must be pinned.
+  for (const key of ["'uses'", '"uses"']) {
+    const quoted = text.replace("      - uses: actions/checkout@", `      - ${key}: actions/checkout@main\n      - uses: actions/checkout@`);
+    assert.notEqual(quoted, text);
+    assert.throws(() => assertActionsPinned(quoted), assert.AssertionError, key);
+  }
+});
+
+test("AC-1.1 both jobs set up Node 26 and no other node-version exists", () => {
+  for (const job of [testJob, buildJob]) {
+    const nodes = steps(job).filter((s) => (field(s, "uses") || "").startsWith("actions/setup-node@"));
+    assert.equal(nodes.length, 1);
+    assert.equal(input(nodes[0], "node-version"), "26");
+  }
+  const all = [...text.matchAll(/node-version: (.+)/g)];
+  assert.equal(all.length, 2);
+  for (const m of all) assert.equal(m[1].trim(), "26");
+});
+
+test("AC-3.1 the Test job sets up Python 3.15.3 exactly", () => {
+  const py = testSteps.filter((s) => (field(s, "uses") || "").startsWith("actions/setup-python@"));
+  assert.equal(py.length, 1);
+  assert.equal(input(py[0], "python-version").replace(/["']/g, ""), "3.15.3");
+  const all = [...text.matchAll(/python-version: (.+)/g)];
+  assert.equal(all.length, 1);
+  assert.equal(all[0][1].trim().replace(/["']/g, ""), "3.15.3");
+});
+
+test("AC-6.1 PocketBase is downloaded and exposed before npm test and cannot be skipped", () => {
+  const install = testSteps.findIndex((s) => field(s, "name") === "Install PocketBase");
+  const npmTest = testSteps.findIndex((s) => run(s) === "npm test");
+  assert.ok(install >= 0 && npmTest > install);
+  const step = testSteps[install];
+  assert.equal(field(step, "continue-on-error"), null);
+  assert.equal(field(step, "if"), null);
+  const sh = script(step);
+  // Download and extraction together: the archive curl writes is the archive unzip reads, and it is
+  // extracted next to POCKETBASE_BIN, which is then made executable.
+  const joined = sh.replace(/\\\n\s*/g, " ");
+  // Only the executable part of the line counts: a trailing shell comment is not an argument.
+  const curl = /^curl (.*)$/m.exec(joined.replace(/^([^\n#]*?)[ \t]+#.*$/gm, "$1"));
+  assert.ok(curl, "the script runs curl");
+  const args = curl[1].split(/\s+/).map((a) => a.replace(/^"(.*)"$/, "$1"));
+  assert.ok(args.includes("--fail"), "this curl invocation uses --fail");
+  const out = /--output (\S+)/.exec(curl[1]);
+  assert.ok(out, "curl writes the archive to a file");
+  assert.ok(args.includes("https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"), "curl downloads the complete pinned URL");
+  assert.ok(joined.split("\n").indexOf(curl[0]) < joined.split("\n").findIndex((l) => l.startsWith("unzip ")));
+  assert.match(joined, new RegExp(`^unzip -q ${out[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} pocketbase -d "\\$\\(dirname "\\$POCKETBASE_BIN"\\)"$`, "m"));
+  assert.match(joined, /^chmod \+x "\$POCKETBASE_BIN"$/m);
+  assert.match(testJob, /^ {6}POCKETBASE_VERSION: 0\.40\.6$/m);
+  assert.match(testJob, /^ {6}POCKETBASE_BIN: \$\{\{ github\.workspace \}\}\/\.pocketbase\/pocketbase$/m);
 });
 
 test("AC-8.2 installed tools are pinned", () => {

@@ -37,6 +37,13 @@ async function start(t, mcpToken) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-"));
   const hooksDir = path.join(tempDir, "pb_hooks");
   fs.cpSync(path.join(ROOT, "pb_hooks"), hooksDir, { recursive: true });
+  // Apply the repository migrations to the temporary database, as the deployed server does.
+  const migrationsDir = path.join(ROOT, "pb_migrations");
+  const migrate = spawnSync(pocketbase, ["migrate", "up", "--dir", path.join(tempDir, "pb_data"), "--migrationsDir", migrationsDir, "--hooksDir", hooksDir, "--dev=false"], { encoding: "utf8" });
+  assert.equal(migrate.status, 0, migrate.stdout + "\n" + migrate.stderr);
+  const migrationFiles = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".js"));
+  assert.ok(migrationFiles.length > 0);
+  for (const f of migrationFiles) assert.ok(migrate.stdout.includes("Applied " + f), `migration ${f} applied:\n${migrate.stdout}`);
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const env = { ...process.env };
@@ -44,7 +51,7 @@ async function start(t, mcpToken) {
   if (mcpToken !== undefined) env.MCP_AUTH_TOKEN = mcpToken;
   const child = spawn(pocketbase, [
     "serve", "--dir", path.join(tempDir, "pb_data"),
-    "--hooksDir", hooksDir,
+    "--hooksDir", hooksDir, "--migrationsDir", migrationsDir,
     "--publicDir", path.join(tempDir, "public"),
     "--http", `127.0.0.1:${port}`,
     "--automigrate=false", "--hooksWatch=false", "--dev=false",

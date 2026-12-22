@@ -1,5 +1,5 @@
 # Stage 1: build the static Next.js export
-FROM node:22-alpine AS builder
+FROM node:26-alpine AS builder
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -7,8 +7,8 @@ COPY . .
 RUN npm run build
 
 # Stage 2: PocketBase serves the static export + the API — one process, one port
-FROM alpine:3.20
-ARG PB_VERSION=0.39.10
+FROM alpine:3.25
+ARG PB_VERSION=0.40.6
 ARG BUILD_VERSION=development
 ARG BUILD_COMMIT=development
 ARG BUILD_AT=development

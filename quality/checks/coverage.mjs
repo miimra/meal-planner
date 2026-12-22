@@ -29,10 +29,17 @@ function parseLcov(text, root) {
   return files;
 }
 
+// Node 22 reports the test files themselves in lcov; Node 23+ leaves them out. The total
+// excludes them (Node's own default test-file patterns) so a baseline recorded on either
+// version compares with the same set of files.
+const EXT = "[cm]?[jt]s";
+const TEST_FILE = new RegExp(`(^|/)test/(.+/)?[^/]+\\.${EXT}$|(^|/)(test|test-[^/]*)\\.${EXT}$|[-_.]test\\.${EXT}$`);
+
 function totals(files) {
   let found = 0;
   let hit = 0;
-  for (const lines of files.values()) {
+  for (const [file, lines] of files) {
+    if (TEST_FILE.test(file)) continue;
     for (const hits of lines.values()) {
       found++;
       if (hits > 0) hit++;
