@@ -228,6 +228,36 @@ test("AC-21.1 the bearer token never reaches the server logs or the stored reque
   for (const secret of [TOKEN, wrong]) assert.equal(stored.includes(secret), false);
 });
 
+test("AC-10.1 other routes keep PocketBase's own 401 for the MCP token and for unknown tokens", { timeout: 30_000 }, async (t) => {
+  const server = await start(t, TOKEN);
+  if (!server) return;
+  const { baseUrl } = server;
+  for (const token of [TOKEN, "w".repeat(40)]) {
+    const response = await fetch(baseUrl + "/api/collections/users/records", { headers: { Authorization: "Bearer " + token } });
+    assert.equal(response.status, 401);
+    const body = await response.json();
+    assert.equal(body.status, 401);
+    assert.equal(typeof body.message, "string");
+    assert.notEqual(body.error, "unauthorized");
+  }
+});
+
+test("AC-10.2 sibling paths of /api/mcp are not treated as the MCP route", { timeout: 30_000 }, async (t) => {
+  const server = await start(t, TOKEN);
+  if (!server) return;
+  const { baseUrl } = server;
+  for (const route of ["/api/mcpx", "/api/mcp/"]) {
+    const withToken = await fetch(baseUrl + route, { headers: auth });
+    const withWrong = await fetch(baseUrl + route, { headers: { Authorization: "Bearer " + "w".repeat(40) } });
+    const body = await withToken.text();
+    assert.notEqual(withToken.status, 200);
+    assert.notEqual(withToken.status, 405);
+    assert.equal(body.includes('"unauthorized"'), false);
+    assert.equal(withToken.status, withWrong.status);
+    assert.equal(body, await withWrong.text());
+  }
+});
+
 test("MCP initialize, tools/list and tools/call work over HTTP", { timeout: 30_000 }, async (t) => {
   const server = await start(t, TOKEN);
   if (!server) return;
