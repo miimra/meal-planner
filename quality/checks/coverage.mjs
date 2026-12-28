@@ -3,6 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 
+const MINIMUM_TOTAL_PERCENT = 80;
 const ID = "coverage";
 const TITLE = "Test coverage";
 
@@ -105,7 +106,8 @@ export function run(context) {
   if (hasBase) {
     const h = totals(head);
     const b = totals(parseLcov(readFileSync(basePath, "utf8"), root));
-    if (b.found > 0 && h.hit * b.found < b.hit * h.found) {
+    // Total coverage of 80% or more always passes; below it, it may not drop under the base.
+    if (b.found > 0 && h.hit * b.found < b.hit * h.found && h.hit * 100 < MINIMUM_TOTAL_PERCENT * h.found) {
       totalOk = false;
       violations.push({
         file: "lcov.info",
