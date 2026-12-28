@@ -28,7 +28,11 @@ function freePort() {
   });
 }
 
-async function start(t, mcpToken) {
+const ADMIN_EMAIL = "mcp-logs@example.com";
+const ADMIN_PASSWORD = "mcp-logs-integration-password";
+
+// `dev` makes PocketBase print per-request lines and creates a superuser so the stored request logs can be read.
+async function start(t, mcpToken, { dev = false } = {}) {
   const pocketbase = findPocketBase();
   if (!pocketbase) {
     t.skip("set POCKETBASE_BIN to run PocketBase integration tests");
@@ -49,12 +53,16 @@ async function start(t, mcpToken) {
   const env = { ...process.env };
   delete env.MCP_AUTH_TOKEN;
   if (mcpToken !== undefined) env.MCP_AUTH_TOKEN = mcpToken;
+  if (dev) {
+    const admin = spawnSync(pocketbase, ["superuser", "upsert", ADMIN_EMAIL, ADMIN_PASSWORD, "--dir", path.join(tempDir, "pb_data"), "--migrationsDir", migrationsDir, "--hooksDir", hooksDir, "--dev=false"], { encoding: "utf8" });
+    assert.equal(admin.status, 0, admin.stdout + admin.stderr);
+  }
   const child = spawn(pocketbase, [
     "serve", "--dir", path.join(tempDir, "pb_data"),
     "--hooksDir", hooksDir, "--migrationsDir", migrationsDir,
     "--publicDir", path.join(tempDir, "public"),
     "--http", `127.0.0.1:${port}`,
-    "--automigrate=false", "--hooksWatch=false", "--dev=false",
+    "--automigrate=false", "--hooksWatch=false", `--dev=${dev}`,
   ], { stdio: ["ignore", "pipe", "pipe"], env });
   const state = { logs: "" };
   child.stdout.on("data", (chunk) => { state.logs += chunk; });
@@ -87,24 +95,45 @@ function rpc(baseUrl, body, headers = {}) {
 const auth = { Authorization: "Bearer " + TOKEN };
 const PING = { jsonrpc: "2.0", id: 1, method: "ping" };
 
+test("AC-15.1 the PocketBase binary under test is the pinned version", (t) => {
+  // Only an explicitly selected binary is held to the pin; an ambient one on PATH is not what CI installs.
+  const pocketbase = process.env.POCKETBASE_BIN && fs.existsSync(process.env.POCKETBASE_BIN) ? process.env.POCKETBASE_BIN : "";
+  if (!pocketbase) {
+    if (process.env.GITHUB_ACTIONS === "true") assert.fail("no PocketBase binary in CI");
+    return t.skip("set POCKETBASE_BIN to run PocketBase integration tests");
+  }
+  const pinned = /^ARG PB_VERSION=(.*)$/m.exec(fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8"))[1].trim();
+  const expected = process.env.POCKETBASE_COMPATIBILITY_VERSION && process.env.GITHUB_ACTIONS !== "true" ? process.env.POCKETBASE_COMPATIBILITY_VERSION : pinned;
+  const r = spawnSync(pocketbase, ["--version"], { encoding: "utf8" });
+  const found = r.stdout.trim();
+  // Outside CI and without an opt-in, a host binary that is not the pin skips the guard instead of failing the local gate.
+  if (found !== `pocketbase version ${expected}` && expected === pinned && process.env.GITHUB_ACTIONS !== "true") {
+    return t.skip(`${found} found, pinned version is ${pinned}`);
+  }
+  assert.equal(found, `pocketbase version ${expected}`);
+});
+
 test("MCP endpoint authenticates and dispatches when a token is configured", { timeout: 30_000 }, async (t) => {
   const server = await start(t, TOKEN);
   if (!server) return;
   const { baseUrl, state } = server;
 
-  // AC-4, AC-5: missing and wrong tokens get an identical, detail-free 401.
-  const missing = await rpc(baseUrl, PING);
-  const missingBody = await missing.text();
-  const wrong = await rpc(baseUrl, PING, { Authorization: "Bearer " + "w".repeat(10) });
-  const wrongBody = await wrong.text();
-  const wrongLong = await rpc(baseUrl, PING, { Authorization: "Bearer " + "w".repeat(TOKEN.length) });
-  assert.equal(missing.status, 401);
-  assert.equal(wrong.status, 401);
-  assert.equal(wrongLong.status, 401);
-  assert.equal(wrongBody, missingBody);
-  assert.equal(await wrongLong.text(), missingBody);
-  assert.equal(missingBody.includes("jsonrpc"), false);
-  assert.equal(/length|short|32/i.test(missingBody), false);
+  // AC-16, AC-17: missing, empty and wrong credentials all get exactly the same detail-free 401.
+  const rejected = [
+    {},
+    { Authorization: "" },
+    { Authorization: "Bearer " },
+    { Authorization: "Bearer " + "w".repeat(10) },
+    { Authorization: "Bearer " + "w".repeat(TOKEN.length) },
+    { Authorization: "Basic " + Buffer.from("user:" + TOKEN).toString("base64") },
+  ];
+  for (const headers of rejected) {
+    const response = await rpc(baseUrl, PING, headers);
+    const body = await response.text();
+    assert.equal(response.status, 401, JSON.stringify(headers));
+    assert.deepEqual(JSON.parse(body), { error: "unauthorized" });
+    assert.equal(response.headers.get("www-authenticate"), "Bearer");
+  }
 
   // AC-12: ping and notifications.
   const ping = await rpc(baseUrl, PING, auth);
@@ -123,6 +152,9 @@ test("MCP endpoint authenticates and dispatches when a token is configured", { t
   // AC-9: GET with a valid token.
   const get = await fetch(baseUrl + "/api/mcp", { headers: auth });
   assert.equal(get.status, 405);
+  assert.equal(get.headers.get("allow"), "POST");
+  assert.deepEqual(await get.json(), { error: "method_not_allowed" });
+  assert.equal((await fetch(baseUrl + "/api/mcp")).status, 401);
 
   // AC-8: bodies over 64 KB.
   const big = JSON.stringify({ jsonrpc: "2.0", id: 3, method: "ping", params: { pad: "a".repeat(70 * 1024) } });
@@ -155,6 +187,45 @@ test("MCP endpoint is 404 when the token is shorter than 32 characters", { timeo
   assert.equal((await fetch(baseUrl + "/api/health")).status, 200);
   assert.equal(state.logs.split("\n").filter((line) => /MCP.*disabled/i.test(line)).length, 1);
   assert.equal(state.logs.includes(short), false);
+});
+
+test("AC-19.2 an empty MCP_AUTH_TOKEN is treated as unset", { timeout: 30_000 }, async (t) => {
+  const server = await start(t, "");
+  if (!server) return;
+  assert.equal((await rpc(server.baseUrl, PING, { Authorization: "Bearer " })).status, 404);
+  assert.equal((await rpc(server.baseUrl, PING)).status, 404);
+});
+
+test("AC-20.1 a 32-character token enables the endpoint", { timeout: 30_000 }, async (t) => {
+  const exact = "e".repeat(32);
+  const server = await start(t, exact);
+  if (!server) return;
+  const response = await rpc(server.baseUrl, PING, { Authorization: "Bearer " + exact });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { jsonrpc: "2.0", id: 1, result: {} });
+});
+
+test("AC-21.1 the bearer token never reaches the server logs or the stored request logs", { timeout: 60_000 }, async (t) => {
+  const server = await start(t, TOKEN, { dev: true });
+  if (!server) return;
+  const { baseUrl, state } = server;
+  const wrong = "wrong-token-" + "q".repeat(32);
+  assert.equal((await rpc(baseUrl, PING, auth)).status, 200);
+  assert.equal((await rpc(baseUrl, { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "get_context", arguments: {} } }, auth)).status, 200);
+  assert.equal((await fetch(baseUrl + "/api/mcp", { headers: auth })).status, 405);
+  assert.equal((await rpc(baseUrl, PING, { Authorization: "Bearer " + wrong })).status, 401);
+
+  assert.ok(state.logs.includes("MCP call: get_context -> ok"));
+  assert.ok(/\/api\/mcp/.test(state.logs), "dev mode prints request lines, so the check is meaningful");
+  for (const secret of [TOKEN, wrong, "Bearer " + TOKEN]) assert.equal(state.logs.includes(secret), false);
+
+  const login = await fetch(baseUrl + "/api/collections/_superusers/auth-with-password", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ identity: ADMIN_EMAIL, password: ADMIN_PASSWORD }),
+  });
+  const logs = await fetch(baseUrl + "/api/logs?perPage=200", { headers: { Authorization: "Bearer " + (await login.json()).token } });
+  assert.equal(logs.status, 200);
+  const stored = JSON.stringify(await logs.json());
+  for (const secret of [TOKEN, wrong]) assert.equal(stored.includes(secret), false);
 });
 
 test("MCP initialize, tools/list and tools/call work over HTTP", { timeout: 30_000 }, async (t) => {

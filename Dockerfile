@@ -8,7 +8,7 @@ RUN npm run build
 
 # Stage 2: PocketBase serves the static export + the API — one process, one port
 FROM alpine:3.25
-ARG PB_VERSION=0.40.6
+ARG PB_VERSION=0.43.3
 ARG BUILD_VERSION=development
 ARG BUILD_COMMIT=development
 ARG BUILD_AT=development
@@ -18,6 +18,7 @@ ARG BUILD_AT=development
 # the default on Raspberry Pi OS) uses the legacy builder, which leaves it
 # empty. `uname -m` works the same either way, since this is always a
 # same-architecture (non-cross-compiling) build.
+COPY scripts/install-pocketbase.sh scripts/pocketbase-checksums.txt /tmp/pb-install/
 RUN case "$(uname -m)" in \
       x86_64)  PB_ARCH=amd64 ;; \
       aarch64) PB_ARCH=arm64 ;; \
@@ -25,9 +26,8 @@ RUN case "$(uname -m)" in \
       *) echo "Unsupported uname -m: $(uname -m)" >&2; exit 1 ;; \
     esac \
   && apk add --no-cache ca-certificates tzdata unzip curl bind-tools \
-  && curl -Lo /tmp/pb.zip "https://github.com/pocketbase/pocketbase/releases/download/v${PB_VERSION}/pocketbase_${PB_VERSION}_linux_${PB_ARCH}.zip" \
-  && unzip /tmp/pb.zip pocketbase -d /pb \
-  && rm /tmp/pb.zip \
+  && sh /tmp/pb-install/install-pocketbase.sh "${PB_VERSION}" "${PB_ARCH}" /pb \
+  && rm -rf /tmp/pb-install \
   && apk del unzip
 
 WORKDIR /pb

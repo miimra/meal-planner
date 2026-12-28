@@ -9,7 +9,8 @@ const { spawnSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
 const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
-const PB = "0.40.6";
+const PB = "0.43.3";
+const ENDPOINT = "https://ganigeorgiev.com/meta/pocketbase/pocketbase/download";
 const SEMVER = /^\d+\.\d+\.\d+$/;
 
 // Returns the PocketBase version a Dockerfile pins; throws unless it is a semver.
@@ -33,7 +34,7 @@ function downloadUrl(text, arch) {
     urls.push(...args.filter((a) => /^https?:/.test(a)));
   }
   assert.equal(urls.length, 1, "exactly one URL is passed to curl");
-  const m = new RegExp(`^https://github\\.com/pocketbase/pocketbase/releases/download/v(\\d+\\.\\d+\\.\\d+)/pocketbase_(\\d+\\.\\d+\\.\\d+)_linux_${arch}\\.zip$`).exec(urls[0]);
+  const m = new RegExp(`^https://ganigeorgiev\\.com/meta/pocketbase/pocketbase/download/v(\\d+\\.\\d+\\.\\d+)/pocketbase_(\\d+\\.\\d+\\.\\d+)_linux_${arch}\\.zip$`).exec(urls[0]);
   assert.ok(m, `no PocketBase download URL with the expected architecture: ${urls[0]}`);
   return [m[1], m[2]];
 }
@@ -115,16 +116,82 @@ test("AC-3.2 the quality tooling runs on Python 3.15.3 with the pinned lizard", 
   assert.equal(v.stdout.trim(), pinned);
 });
 
-test("AC-5.1 every PocketBase pin names the same version", () => {
+const GITHUB_RELEASES = ["github.com", "pocketbase", "pocketbase", "releases", "download"].join("/");
+const archives = (v) => ["amd64", "arm64", "armv7"].map((a) => `pocketbase_${v}_linux_${a}.zip`);
+
+test("AC-1.1 AC-5.1 every PocketBase pin names the same version", () => {
   const wf = read(".github/workflows/pull-request.yml");
   assert.equal(/^ {6}POCKETBASE_VERSION: (.+)$/m.exec(wf)[1].trim(), PB);
-  assert.equal(dockerfilePin(read("Dockerfile")), PB);
-  assert.deepEqual(downloadUrl(read("deploy.sh"), "\\$\\{pocketbase_arch\\}"), [PB, PB]);
+  const pin = dockerfilePin(read("Dockerfile"));
+  assert.equal(pin, PB);
+  const [maj, min, pat] = pin.split(".").map(Number);
+  assert.ok(maj > 0 || min > 43 || (min === 43 && pat >= 3), "at least 0.43.3");
   assert.deepEqual(downloadUrl(section(read("README.md"), "Development"), "amd64"), [PB, PB]);
 });
 
+test("AC-1.3 AC-8.2 AC-9.3 the Dockerfile installs through the shared script, verified, with the failure propagated", () => {
+  const d = read("Dockerfile");
+  assert.ok(!d.includes("github.com/pocketbase"));
+  assert.ok(!/\bunzip /.test(d.replace(/apk (add|del)[^\n]*/g, "").replace(/\\\n/g, " ").replace(/install-pocketbase\.sh/g, "")), "no standalone unzip");
+  const joined = d.replace(/\\\n\s*/g, " ");
+  const runLine = joined.split("\n").find((l) => /^RUN case "\$\(uname -m\)"/.test(l));
+  assert.ok(runLine);
+  assert.match(runLine, /x86_64\)\s+PB_ARCH=amd64 ;;/);
+  assert.match(runLine, /aarch64\)\s+PB_ARCH=arm64 ;;/);
+  assert.match(runLine, /armv7l\)\s+PB_ARCH=armv7 ;;/);
+  const installs = runLine.match(/install-pocketbase\.sh/g) || [];
+  assert.equal(installs.length, 1);
+  assert.match(runLine, /&& apk add --no-cache [^&]*\bunzip\b[^&]*\bcurl\b[^&]*&& sh \/tmp\/pb-install\/install-pocketbase\.sh "\$\{PB_VERSION\}" "\$\{PB_ARCH\}" \/pb\s+&&/);
+  assert.ok(!/\|\|\s*true/.test(runLine));
+  assert.ok(joined.indexOf("COPY scripts/install-pocketbase.sh scripts/pocketbase-checksums.txt /tmp/pb-install/") < joined.indexOf("install-pocketbase.sh \"$"));
+  const ignore = read(".dockerignore").split("\n");
+  assert.ok(ignore.indexOf("scripts") < ignore.indexOf("!scripts/install-pocketbase.sh"));
+  assert.ok(ignore.indexOf("scripts") < ignore.indexOf("!scripts/pocketbase-checksums.txt"));
+});
+
+test("AC-2.1 AC-2.2 AC-10.1 AC-11.1 deploy.sh downloads only through the shared script with the Dockerfile version", () => {
+  const d = read("deploy.sh");
+  assert.ok(!d.includes("github.com/pocketbase"));
+  assert.ok(!/\d+\.\d+\.\d+/.test(d.replace(/^#!.*$/m, "")), "no version literal");
+  assert.ok(!/\bunzip -/.test(d) && !/--output "\$test_runtime/.test(d), "no inline download or extraction");
+  assert.match(d, /^set -Eeuo pipefail$/m);
+  assert.match(d, /pocketbase_version="\$\(sed -n 's\/\^ARG PB_VERSION=\/\/p' Dockerfile\)"/);
+  const call = /^ {2}sh \.\/scripts\/install-pocketbase\.sh "\$pocketbase_version" "\$pocketbase_arch" "\$test_runtime"$/m.exec(d);
+  assert.ok(call, "plain call with version, arch and destination");
+  const guard = d.indexOf('if [[ -z "$pocketbase_bin" || ! -x "$pocketbase_bin" ]]; then');
+  assert.ok(guard >= 0 && guard < call.index);
+  assert.ok(call.index < d.indexOf('  pocketbase_bin="$test_runtime/pocketbase"'));
+  assert.ok(d.indexOf('pocketbase_bin="$test_runtime/pocketbase"') < d.indexOf('POCKETBASE_BIN="$pocketbase_bin" npm test'));
+  assert.match(d, /x86_64\) pocketbase_arch="amd64" ;;\n\s+aarch64\) pocketbase_arch="arm64" ;;\n\s+armv7l\) pocketbase_arch="armv7" ;;\n\s+\*\) echo "Unsupported architecture/);
+  assert.match(d, /^trap cleanup EXIT$/m);
+  const dockerVersion = /^ARG PB_VERSION=(.*)$/m.exec(read("Dockerfile"))[1];
+  assert.equal(dockerVersion, PB);
+});
+
+test("AC-14.1 no download path names a checksum source", () => {
+  const sources = [read("Dockerfile"), read("deploy.sh"), read(".github/workflows/pull-request.yml"), section(read("README.md"), "Development"), read("scripts/install-pocketbase.sh")];
+  for (const text of sources) assert.doesNotMatch(text.replace(/pocketbase-checksums\.txt/g, ""), /checksums\.txt|\.sha256|SHA256_|PB_SHA/i);
+});
+
+test("AC-5.1 AC-6.1 AC-7.1 the pins file holds exactly the maintainer's digests for the selected release", () => {
+  const lines = read("scripts/pocketbase-checksums.txt").split("\n").filter(Boolean);
+  const pins = new Map();
+  for (const l of lines) {
+    const m = /^([0-9a-f]{64}) {2}(pocketbase_\d+\.\d+\.\d+_linux_\w+\.zip)$/.exec(l);
+    assert.ok(m, `well-formed line: ${l}`);
+    assert.ok(!pins.has(m[2]), `one line for ${m[2]}`);
+    pins.set(m[2], m[1]);
+  }
+  assert.deepEqual([...pins.keys()].sort(), archives(PB).sort());
+  assert.equal(pins.get(`pocketbase_${PB}_linux_amd64.zip`), "9e34bd66faa6fbb972d17964f980a47947c1f1e8175edaecc9ad02845f07f607");
+  assert.equal(pins.get(`pocketbase_${PB}_linux_arm64.zip`), "003b7f6a7046bd6643df71cb9f467e452b64c0a57294ba84f71966e409a7e366");
+  const armv7 = pins.get(`pocketbase_${PB}_linux_armv7.zip`);
+  assert.match(armv7, /^[0-9a-f]{64}$/);
+  assert.equal(new Set(pins.values()).size, 3, "digests are distinct");
+});
+
 test("AC-5.1 the download check reads the section and the whole URL it is given", () => {
-  const good = "https://github.com/pocketbase/pocketbase/releases/download/v" + PB + "/pocketbase_" + PB + "_linux_amd64.zip";
+  const good = ENDPOINT + "/v" + PB + "/pocketbase_" + PB + "_linux_amd64.zip";
   const stale = good.replace("v" + PB, "v0.40.5");
   const cmd = (u) => `curl -Lo /tmp/pb.zip \\\n  ${u}\n`;
   assert.deepEqual(downloadUrl(cmd(good), "amd64"), [PB, PB]);
@@ -132,6 +199,7 @@ test("AC-5.1 the download check reads the section and the whole URL it is given"
   assert.throws(() => downloadUrl(cmd(good), "arm64"), assert.AssertionError);
   assert.throws(() => downloadUrl(cmd(good + "x"), "amd64"), assert.AssertionError);
   assert.throws(() => downloadUrl(cmd(good.replace("pocketbase/pocketbase", "evil/pocketbase")), "amd64"), assert.AssertionError);
+  assert.throws(() => downloadUrl(cmd(`https://${GITHUB_RELEASES}/v${PB}/pocketbase_${PB}_linux_amd64.zip`), "amd64"), assert.AssertionError);
   // A correct URL in a comment must not stand in for the URL the command really downloads.
   assert.deepEqual(downloadUrl(`# ${good}\n${cmd(stale)}`, "amd64"), ["0.40.5", PB]);
   assert.deepEqual(downloadUrl(`${cmd(stale)}# ${good}\n`, "amd64"), ["0.40.5", PB]);
@@ -141,8 +209,11 @@ test("AC-5.1 the download check reads the section and the whole URL it is given"
   assert.deepEqual(downloadUrl(section(md, "Development"), "amd64"), ["0.40.5", PB]);
 });
 
-test("AC-5.2 no tracked file references the previous PocketBase version", () => {
-  const old = ["0", "39", "10"].join(".");
+// Files that may name a superseded version: the fixture that records the version that generated it, and the test using it.
+const PREVIOUS_ALLOWED = new Set([`test/fixtures/pocketbase-${["0", "40", "6"].join(".")}/README.md`, "test/pocketbase-upgrade.integration.test.js"]);
+
+test("AC-4.2 AC-5.2 no tracked file references a previous PocketBase version or the GitHub release path", () => {
+  const old = [["0", "40", "6"].join("."), [ "0", "39", "10"].join("."), GITHUB_RELEASES];
   const ls = spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" });
   assert.equal(ls.status, 0, ls.stderr);
   const files = ls.stdout.split("\0").filter(Boolean);
@@ -160,7 +231,7 @@ test("AC-5.2 no tracked file references the previous PocketBase version", () => 
       buf = blob.stdout;
     }
     if (buf.includes(0)) continue;
-    if (buf.toString("utf8").includes(old)) hits.push(f);
+    if (!PREVIOUS_ALLOWED.has(f) && old.some((o) => buf.toString("utf8").includes(o))) hits.push(f);
   }
   assert.deepEqual(hits, []);
 });
@@ -172,19 +243,73 @@ test("AC-5.3 a malformed Dockerfile pin is rejected", () => {
   assert.throws(() => dockerfilePin("FROM alpine\n"), assert.AssertionError);
 });
 
+// The legacy-compatibility opt-in: a named version a host-provided binary may report instead of the pin.
+// It never applies in CI.
+function expectedBinaryVersion() {
+  const legacy = process.env.POCKETBASE_COMPATIBILITY_VERSION;
+  if (!legacy || process.env.GITHUB_ACTIONS === "true") return PB;
+  assert.match(legacy, SEMVER);
+  return legacy;
+}
+
 test("AC-6.2 the PocketBase binary the integration tests start is the pinned version", (t) => {
-  const bin = resolvePocketBase();
+  // Only an explicitly selected binary is held to the pin; an ambient one on PATH is not what CI installs.
+  const bin = process.env.POCKETBASE_BIN && fs.existsSync(process.env.POCKETBASE_BIN) ? process.env.POCKETBASE_BIN : "";
   if (!bin) {
     if (process.env.GITHUB_ACTIONS === "true") assert.fail("no PocketBase binary in CI");
     return t.skip("set POCKETBASE_BIN to check the PocketBase version");
   }
   const r = spawnSync(bin, ["--version"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  // The whole reported version token must equal the pin: a pre-release such as 0.40.6-rc.1 is a different binary.
+  // The whole reported version token must equal the pin: a pre-release such as 0.43.3-rc.1 is a different binary.
   const reported = /^pocketbase version (\S+)\s*$/.exec(r.stdout.trim());
   assert.ok(reported, `unexpected --version output: ${r.stdout}`);
-  assert.equal(reported[1], PB);
-  assert.equal(reported[1], /^ {6}POCKETBASE_VERSION: (.+)$/m.exec(read(".github/workflows/pull-request.yml"))[1].trim());
+  const expected = expectedBinaryVersion();
+  // Outside CI and without an opt-in, a host binary that is not the pin skips the guard instead of failing the local gate.
+  if (reported[1] !== expected && expected === PB && process.env.GITHUB_ACTIONS !== "true") {
+    return t.skip(`PocketBase binary reports ${reported[1]}, pinned version is ${PB}`);
+  }
+  assert.equal(reported[1], expected);
+  if (expected === PB) assert.equal(reported[1], /^ {6}POCKETBASE_VERSION: (.+)$/m.exec(read(".github/workflows/pull-request.yml"))[1].trim());
+});
+
+test("AC-28.1 the version guard accepts a non-pinned binary only for an explicit compatibility run outside CI", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pins-guard-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const stub = (version) => {
+    const file = path.join(dir, `pb-${version}`);
+    fs.writeFileSync(file, `#!/bin/sh\necho "pocketbase version ${version}"\n`, { mode: 0o755 });
+    return file;
+  };
+  const legacy = ["0", "39", "10"].join(".");
+  const guard = (file, bin, extra) => {
+    const env = { ...process.env, ...extra };
+    delete env.NODE_TEST_CONTEXT;
+    for (const k of ["POCKETBASE_BIN", "GITHUB_ACTIONS", "POCKETBASE_COMPATIBILITY_VERSION"]) if (!(k in extra)) delete env[k];
+    if (bin) env.POCKETBASE_BIN = bin;
+    const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", "AC-(6\\.2|15\\.1) the PocketBase binary", path.join(ROOT, "test", file)], { encoding: "utf8", env });
+    const count = (name) => Number(new RegExp(`^# ${name} (\\d+)`, "m").exec(r.stdout)?.[1]);
+    return { status: r.status, skip: count("skipped"), pass: count("pass"), out: r.stdout };
+  };
+  for (const file of ["toolchain-pins.test.js", "mcp.integration.test.js"]) {
+    const g = (bin, extra) => guard(file, bin, extra);
+    const a = g(stub(legacy), {});
+    assert.equal(a.status, 0, `(a) ${file}`);
+    assert.equal(a.skip, 1, `(a) skipped ${file}`);
+    assert.equal(a.pass, 0, `(a) not passed ${file}`);
+    assert.match(a.out, new RegExp(`${legacy.replace(/\./g, "\\.")}.*${PB.replace(/\./g, "\\.")}`), "(a) skip names both versions");
+    const f = g(stub(PB), {});
+    assert.equal(f.status, 0, `(f) ${file}`);
+    assert.equal(f.pass, 1, `(f) passed ${file}`);
+    assert.equal(f.skip, 0, `(f) not skipped ${file}`);
+    const b = g(stub(legacy), { POCKETBASE_COMPATIBILITY_VERSION: legacy });
+    assert.equal(b.status, 0, `(b) ${file}`);
+    assert.equal(b.pass, 1, `(b) passed, not skipped ${file}`);
+    assert.notEqual(g(stub(PB), { POCKETBASE_COMPATIBILITY_VERSION: legacy }).status, 0, `(c) opt-in names another version ${file}`);
+    assert.notEqual(g(stub(legacy), { POCKETBASE_COMPATIBILITY_VERSION: legacy, GITHUB_ACTIONS: "true" }).status, 0, `(d) never in CI ${file}`);
+    assert.notEqual(g(stub(legacy), { GITHUB_ACTIONS: "true" }).status, 0, `(e) CI ${file}`);
+    assert.notEqual(g(path.join(dir, "missing"), { GITHUB_ACTIONS: "true" }).status, 0, `(g) missing binary in CI ${file}`);
+  }
 });
 
 // PocketBase logs a hook that fails to load and still exits 0, so the output itself is the signal.

@@ -489,30 +489,45 @@ test("AC-3.1 the Test job sets up Python 3.15.3 exactly", () => {
   assert.equal(all[0][1].trim().replace(/["']/g, ""), "3.15.3");
 });
 
-test("AC-6.1 PocketBase is downloaded and exposed before npm test and cannot be skipped", () => {
+test("AC-3.1 AC-12.1 AC-13.1 PocketBase is installed through the verifying script before npm test and cannot be skipped", () => {
   const install = testSteps.findIndex((s) => field(s, "name") === "Install PocketBase");
   const npmTest = testSteps.findIndex((s) => run(s) === "npm test");
   assert.ok(install >= 0 && npmTest > install);
   const step = testSteps[install];
   assert.equal(field(step, "continue-on-error"), null);
   assert.equal(field(step, "if"), null);
+  assert.equal(field(step, "shell"), null, "the default `bash -e` shell");
   const sh = script(step);
-  // Download and extraction together: the archive curl writes is the archive unzip reads, and it is
-  // extracted next to POCKETBASE_BIN, which is then made executable.
-  const joined = sh.replace(/\\\n\s*/g, " ");
-  // Only the executable part of the line counts: a trailing shell comment is not an argument.
-  const curl = /^curl (.*)$/m.exec(joined.replace(/^([^\n#]*?)[ \t]+#.*$/gm, "$1"));
-  assert.ok(curl, "the script runs curl");
-  const args = curl[1].split(/\s+/).map((a) => a.replace(/^"(.*)"$/, "$1"));
-  assert.ok(args.includes("--fail"), "this curl invocation uses --fail");
-  const out = /--output (\S+)/.exec(curl[1]);
-  assert.ok(out, "curl writes the archive to a file");
-  assert.ok(args.includes("https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"), "curl downloads the complete pinned URL");
-  assert.ok(joined.split("\n").indexOf(curl[0]) < joined.split("\n").findIndex((l) => l.startsWith("unzip ")));
-  assert.match(joined, new RegExp(`^unzip -q ${out[1].replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} pocketbase -d "\\$\\(dirname "\\$POCKETBASE_BIN"\\)"$`, "m"));
-  assert.match(joined, /^chmod \+x "\$POCKETBASE_BIN"$/m);
-  assert.match(testJob, /^ {6}POCKETBASE_VERSION: 0\.40\.6$/m);
+  // The verification and extraction live in the shared script; the step only calls it as a plain command
+  // and makes the result executable.
+  assert.deepEqual(sh.trim().split("\n"), [
+    'sh scripts/install-pocketbase.sh "${POCKETBASE_VERSION}" amd64 "$(dirname "$POCKETBASE_BIN")"',
+    'chmod +x "$POCKETBASE_BIN"',
+  ]);
+  assert.doesNotMatch(text, /github\.com\/pocketbase|\bunzip\b|\bcurl .*pocketbase|\|\|/);
+  const pinned = /^ARG PB_VERSION=(.*)$/m.exec(fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8"))[1];
+  assert.match(testJob, new RegExp(`^ {6}POCKETBASE_VERSION: ${pinned.replace(/\./g, "\\.")}$`, "m"));
   assert.match(testJob, /^ {6}POCKETBASE_BIN: \$\{\{ github\.workspace \}\}\/\.pocketbase\/pocketbase$/m);
+});
+
+test("AC-13.2 the Install PocketBase step fails on a mismatching archive and leaves nothing extracted", (t) => {
+  const step = testSteps.find((s) => field(s, "name") === "Install PocketBase");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wf-install-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.cpSync(path.join(ROOT, "scripts"), path.join(dir, "scripts"), { recursive: true });
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin);
+  // PATH-level curl stub: serves a fixed archive whose digest is not the pin.
+  fs.writeFileSync(path.join(bin, "curl"), `#!/bin/sh\nwhile [ "$#" -gt 0 ]; do case "$1" in --output) out="$2"; shift ;; esac; shift; done\ncp "${path.join(ROOT, "test", "fixtures", "pocketbase-download", "fixture.zip")}" "$out"\n`, { mode: 0o755 });
+  const pocketbase = path.join(dir, ".pocketbase", "pocketbase");
+  const version = /^ARG PB_VERSION=(.*)$/m.exec(fs.readFileSync(path.join(ROOT, "Dockerfile"), "utf8"))[1];
+  const r = spawnSync("bash", ["-e", "-c", script(step)], {
+    cwd: dir, encoding: "utf8",
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, POCKETBASE_VERSION: version, POCKETBASE_BIN: pocketbase },
+  });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /SHA-256 mismatch/);
+  assert.equal(fs.existsSync(pocketbase), false);
 });
 
 test("AC-8.2 installed tools are pinned", () => {

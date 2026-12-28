@@ -57,11 +57,9 @@ if [[ -z "$pocketbase_bin" || ! -x "$pocketbase_bin" ]]; then
     armv7l) pocketbase_arch="armv7" ;;
     *) echo "Unsupported architecture: $(uname -m)" >&2; exit 1 ;;
   esac
+  pocketbase_version="$(sed -n 's/^ARG PB_VERSION=//p' Dockerfile)"
   test_runtime="$(mktemp -d)"
-  curl --fail --silent --show-error --location \
-    --output "$test_runtime/pocketbase.zip" \
-    "https://github.com/pocketbase/pocketbase/releases/download/v0.40.6/pocketbase_0.40.6_linux_${pocketbase_arch}.zip"
-  unzip -q "$test_runtime/pocketbase.zip" pocketbase -d "$test_runtime"
+  sh ./scripts/install-pocketbase.sh "$pocketbase_version" "$pocketbase_arch" "$test_runtime"
   pocketbase_bin="$test_runtime/pocketbase"
 fi
 

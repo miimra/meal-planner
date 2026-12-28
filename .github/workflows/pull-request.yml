@@ -17,7 +17,7 @@ jobs:
     name: Test
     runs-on: ubuntu-24.04
     env:
-      POCKETBASE_VERSION: 0.40.6
+      POCKETBASE_VERSION: 0.43.3
       POCKETBASE_BIN: ${{ github.workspace }}/.pocketbase/pocketbase
     steps:
       - uses: actions/checkout@v7.0.1
@@ -31,10 +31,7 @@ jobs:
       - run: npm ci
       - name: Install PocketBase
         run: |
-          mkdir -p "$(dirname "$POCKETBASE_BIN")"
-          curl --fail --location --retry 3 --output /tmp/pocketbase.zip \
-            "https://github.com/pocketbase/pocketbase/releases/download/v${POCKETBASE_VERSION}/pocketbase_${POCKETBASE_VERSION}_linux_amd64.zip"
-          unzip -q /tmp/pocketbase.zip pocketbase -d "$(dirname "$POCKETBASE_BIN")"
+          sh scripts/install-pocketbase.sh "${POCKETBASE_VERSION}" amd64 "$(dirname "$POCKETBASE_BIN")"
           chmod +x "$POCKETBASE_BIN"
       - uses: actions/setup-python@v7.1.0
         if: ${{ !cancelled() }}
