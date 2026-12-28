@@ -6,6 +6,8 @@ Dockerfile
 *.md
 deploy.sh
 scripts
+!scripts/install-pocketbase.sh
+!scripts/pocketbase-checksums.txt
 test
 **/*.test.js
 **/*.test.ts

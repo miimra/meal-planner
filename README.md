@@ -234,7 +234,7 @@ is attached to that meal. The bot confirms the exact date, meal slot, and dish.
 npm install
 
 curl -Lo /tmp/pb.zip \
-  https://github.com/pocketbase/pocketbase/releases/download/v0.40.6/pocketbase_0.40.6_linux_amd64.zip
+  https://ganigeorgiev.com/meta/pocketbase/pocketbase/download/v0.43.3/pocketbase_0.43.3_linux_amd64.zip
 unzip -o /tmp/pb.zip pocketbase -d /tmp/pb
 
 TELEGRAM_BOT_TOKEN=test-token \
