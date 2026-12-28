@@ -8,7 +8,9 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const ROOT = path.resolve(__dirname, "..");
-const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
+const { fullCiPart } = require("./ci-full-run");
+// The workflow is read as its full CI part; what gates it is checked in pull-request-workflow.test.js.
+const read = (f) => (f.endsWith("pull-request.yml") ? fullCiPart : (text) => text)(fs.readFileSync(path.join(ROOT, f), "utf8"));
 const PB = "0.43.3";
 const ENDPOINT = "https://ganigeorgiev.com/meta/pocketbase/pocketbase/download";
 const SEMVER = /^\d+\.\d+\.\d+$/;
