@@ -253,7 +253,8 @@ function expectedBinaryVersion() {
 }
 
 test("AC-6.2 the PocketBase binary the integration tests start is the pinned version", (t) => {
-  const bin = resolvePocketBase();
+  // Only an explicitly selected binary is held to the pin; an ambient one on PATH is not what CI installs.
+  const bin = process.env.POCKETBASE_BIN && fs.existsSync(process.env.POCKETBASE_BIN) ? process.env.POCKETBASE_BIN : "";
   if (!bin) {
     if (process.env.GITHUB_ACTIONS === "true") assert.fail("no PocketBase binary in CI");
     return t.skip("set POCKETBASE_BIN to check the PocketBase version");

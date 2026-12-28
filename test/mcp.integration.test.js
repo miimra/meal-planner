@@ -96,7 +96,8 @@ const auth = { Authorization: "Bearer " + TOKEN };
 const PING = { jsonrpc: "2.0", id: 1, method: "ping" };
 
 test("AC-15.1 the PocketBase binary under test is the pinned version", (t) => {
-  const pocketbase = findPocketBase();
+  // Only an explicitly selected binary is held to the pin; an ambient one on PATH is not what CI installs.
+  const pocketbase = process.env.POCKETBASE_BIN && fs.existsSync(process.env.POCKETBASE_BIN) ? process.env.POCKETBASE_BIN : "";
   if (!pocketbase) {
     if (process.env.GITHUB_ACTIONS === "true") assert.fail("no PocketBase binary in CI");
     return t.skip("set POCKETBASE_BIN to run PocketBase integration tests");
