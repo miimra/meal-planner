@@ -265,6 +265,10 @@ test("AC-6.2 the PocketBase binary the integration tests start is the pinned ver
   const reported = /^pocketbase version (\S+)\s*$/.exec(r.stdout.trim());
   assert.ok(reported, `unexpected --version output: ${r.stdout}`);
   const expected = expectedBinaryVersion();
+  // Outside CI and without an opt-in, a host binary that is not the pin skips the guard instead of failing the local gate.
+  if (reported[1] !== expected && expected === PB && process.env.GITHUB_ACTIONS !== "true") {
+    return t.skip(`PocketBase binary reports ${reported[1]}, pinned version is ${PB}`);
+  }
   assert.equal(reported[1], expected);
   if (expected === PB) assert.equal(reported[1], /^ {6}POCKETBASE_VERSION: (.+)$/m.exec(read(".github/workflows/pull-request.yml"))[1].trim());
 });
@@ -278,18 +282,34 @@ test("AC-28.1 the version guard accepts a non-pinned binary only for an explicit
     return file;
   };
   const legacy = ["0", "39", "10"].join(".");
-  const guard = (bin, extra) => {
-    const env = { ...process.env, POCKETBASE_BIN: bin, ...extra };
+  const guard = (file, bin, extra) => {
+    const env = { ...process.env, ...extra };
     delete env.NODE_TEST_CONTEXT;
-    if (!extra.GITHUB_ACTIONS) delete env.GITHUB_ACTIONS;
-    if (!extra.POCKETBASE_COMPATIBILITY_VERSION) delete env.POCKETBASE_COMPATIBILITY_VERSION;
-    return spawnSync(process.execPath, ["--test", "--test-name-pattern", "AC-6\\.2 the PocketBase binary", path.join(ROOT, "test", "toolchain-pins.test.js")], { encoding: "utf8", env });
+    for (const k of ["POCKETBASE_BIN", "GITHUB_ACTIONS", "POCKETBASE_COMPATIBILITY_VERSION"]) if (!(k in extra)) delete env[k];
+    if (bin) env.POCKETBASE_BIN = bin;
+    const r = spawnSync(process.execPath, ["--test", "--test-reporter=tap", "--test-name-pattern", "AC-(6\\.2|15\\.1) the PocketBase binary", path.join(ROOT, "test", file)], { encoding: "utf8", env });
+    const count = (name) => Number(new RegExp(`^# ${name} (\\d+)`, "m").exec(r.stdout)?.[1]);
+    return { status: r.status, skip: count("skipped"), pass: count("pass"), out: r.stdout };
   };
-  assert.notEqual(guard(stub(legacy), {}).status, 0, "(a) without the opt-in");
-  assert.equal(guard(stub(legacy), { POCKETBASE_COMPATIBILITY_VERSION: legacy }).status, 0, "(b) with the opt-in");
-  assert.notEqual(guard(stub(PB), { POCKETBASE_COMPATIBILITY_VERSION: legacy }).status, 0, "(c) opt-in names another version");
-  assert.notEqual(guard(stub(legacy), { POCKETBASE_COMPATIBILITY_VERSION: legacy, GITHUB_ACTIONS: "true" }).status, 0, "(d) never in CI");
-  assert.equal(guard(stub(PB), {}).status, 0, "the pinned binary passes the regular guard");
+  for (const file of ["toolchain-pins.test.js", "mcp.integration.test.js"]) {
+    const g = (bin, extra) => guard(file, bin, extra);
+    const a = g(stub(legacy), {});
+    assert.equal(a.status, 0, `(a) ${file}`);
+    assert.equal(a.skip, 1, `(a) skipped ${file}`);
+    assert.equal(a.pass, 0, `(a) not passed ${file}`);
+    assert.match(a.out, new RegExp(`${legacy.replace(/\./g, "\\.")}.*${PB.replace(/\./g, "\\.")}`), "(a) skip names both versions");
+    const f = g(stub(PB), {});
+    assert.equal(f.status, 0, `(f) ${file}`);
+    assert.equal(f.pass, 1, `(f) passed ${file}`);
+    assert.equal(f.skip, 0, `(f) not skipped ${file}`);
+    const b = g(stub(legacy), { POCKETBASE_COMPATIBILITY_VERSION: legacy });
+    assert.equal(b.status, 0, `(b) ${file}`);
+    assert.equal(b.pass, 1, `(b) passed, not skipped ${file}`);
+    assert.notEqual(g(stub(PB), { POCKETBASE_COMPATIBILITY_VERSION: legacy }).status, 0, `(c) opt-in names another version ${file}`);
+    assert.notEqual(g(stub(legacy), { POCKETBASE_COMPATIBILITY_VERSION: legacy, GITHUB_ACTIONS: "true" }).status, 0, `(d) never in CI ${file}`);
+    assert.notEqual(g(stub(legacy), { GITHUB_ACTIONS: "true" }).status, 0, `(e) CI ${file}`);
+    assert.notEqual(g(path.join(dir, "missing"), { GITHUB_ACTIONS: "true" }).status, 0, `(g) missing binary in CI ${file}`);
+  }
 });
 
 // PocketBase logs a hook that fails to load and still exits 0, so the output itself is the signal.
