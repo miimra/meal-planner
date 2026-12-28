@@ -9,7 +9,17 @@ const path = require("node:path");
 
 const ROOT = path.resolve(__dirname, "..");
 const WORKFLOWS = path.join(ROOT, ".github", "workflows");
-const text = fs.readFileSync(path.join(WORKFLOWS, "pull-request.yml"), "utf8");
+const { FULL_CI, TYPES, fullCiPart } = require("./ci-full-run");
+const workflowFile = fs.readFileSync(path.join(WORKFLOWS, "pull-request.yml"), "utf8");
+const text = fullCiPart(workflowFile);
+
+test("the full CI runs on request, behind one gate that covers it", () => {
+  assert.ok(workflowFile.includes(TYPES));
+  for (const job of ["test", "build"]) assert.ok(workflowFile.includes(`\n  ${job}:\n    if: ${FULL_CI}\n`), job);
+  const gate = workflowFile.split("\n  gate:\n")[1];
+  assert.match(gate, /needs: \[test, build\]/);
+  assert.match(gate, /'CI gate' \|\| 'CI gate \(not requested\)'/);
+});
 
 // The one entry point that cuts a workflow's text into its jobs; the real file and every mutated copy use it.
 const splitJobs = (workflowText) => workflowText
