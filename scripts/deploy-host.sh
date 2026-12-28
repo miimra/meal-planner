@@ -58,7 +58,7 @@ fi
 
 backup="$backup_dir/$volume-$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
 docker run --rm -v "$volume:/source:ro" -v "$backup_dir:/backup" \
-  alpine:3.20 tar -czf "/backup/$(basename "$backup")" -C /source .
+  alpine:3.25 tar -czf "/backup/$(basename "$backup")" -C /source .
 find "$backup_dir" -maxdepth 1 -type f -name "$volume-*.tar.gz" -printf '%T@ %p\n' \
   | sort -nr | awk 'NR > 8 { sub(/^[^ ]+ /, ""); print }' \
   | while IFS= read -r old_backup; do [[ -z "$old_backup" ]] || rm -f -- "$old_backup"; done
