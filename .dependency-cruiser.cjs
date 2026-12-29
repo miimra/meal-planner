@@ -1,4 +1,4 @@
-// Import boundaries enforced by quality/checks/architecture.mjs.
+// Import boundaries checked by the shared quality gate (quality/config.toml).
 // Keep the list in AGENTS.md ("Import boundaries") in step with these rules.
 // A *.test.* file name: the match is on the last path component only.
 const TEST_FILE = "(^|/)[^/]*\\.test\\.[^/]*$";

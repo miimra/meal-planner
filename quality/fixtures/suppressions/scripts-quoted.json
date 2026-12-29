@@ -1,5 +1,0 @@
-{
-  "test": "node --test \"--test-coverage-exclude=src/old files/**\"",
-  "echo": "echo x--test-coverage-exclude=src/**",
-  "single": "node --test --test-coverage-include 'lib/a b/**' && echo done"
-}

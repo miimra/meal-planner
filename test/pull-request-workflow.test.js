@@ -90,100 +90,55 @@ const input = (s, key) => {
   return null;
 };
 const unwrap = (c) => (c || "").replace(/^\$\{\{\s*(.*?)\s*\}\}$/, "$1");
-const ALWAYS = /^(always\(\)|!cancelled\(\))$/;
 const idx = (pred) => testSteps.findIndex(pred);
 const iTest = idx((s) => run(s) === "npm test");
-const iQuality = idx((s) => run(s) === "npm run quality");
+const GATE = "Abaniumbay/quality-gate@v1.1.0";
+const iGate = idx((s) => field(s, "uses") === GATE);
+const pipInstalls = (s) => commands(run(s)).filter((c) => /\bpip3?\b.*\binstall\b/.test(c));
 const allSteps = allJobs.flatMap(steps);
 const uploads = allSteps.filter((s) => /uses: actions\/upload-artifact@/.test(s));
-const testUploads = testSteps.filter((s) => /uses: actions\/upload-artifact@/.test(s));
-const upload = (name) => testUploads.find((s) => input(s, "name") === name);
-const download = testSteps.find((s) => /gh run download/.test(run(s) || ""));
-const iDownload = testSteps.indexOf(download);
 // Executable commands of a run script: split on newlines and shell separators, so
 // text that is only echoed or quoted never counts as a command.
 const commands = (r) => (r || "").replace(/\\\n\s*/g, " ").split(/\n|&&|\|\||;|\|/).map((c) => c.trim()).filter(Boolean);
-const PIP_CMD = "python -m pip install -r quality/requirements.txt";
-// Any command that mentions pip and install, with or without options before the subcommand.
-const pipInstalls = (s) => commands(run(s)).filter((c) => /\bpip3?\b.*\binstall\b/.test(c));
-const runsAlways = (s) => {
-  const cond = field(s, "if");
-  return cond === null || ALWAYS.test(unwrap(cond));
-};
-const requirements = fs.readFileSync(path.join(ROOT, "quality", "requirements.txt"), "utf8");
-const reqLines = requirements.split("\n").filter((l) => l.trim() && !l.trim().startsWith("#"));
-
 function section(block, key) {
   const m = new RegExp(`\\n  ${key}:\\n((?:    .*\\n?)*)`).exec(block);
   return m && m[1].split("\n").map((l) => l.trim()).filter(Boolean);
 }
 
-test("AC-1.1 quality step runs after npm test in the Test job", () => {
+test("AC-1.1 the quality gate action is pinned to v1.1.0 and runs after npm test", () => {
+  assert.equal(testSteps.filter((s) => (field(s, "uses") || "").startsWith("Abaniumbay/quality-gate")).length, 1);
   assert.ok(iTest >= 0);
-  assert.ok(iQuality > iTest);
+  assert.ok(iGate > iTest);
 });
 
 test("AC-1.2 one workflow file and no quality wiring in the build job", () => {
   assert.deepEqual(fs.readdirSync(WORKFLOWS), ["pull-request.yml"]);
-  for (const s of ["npm run quality", "quality-report", "coverage-baseline"]) {
-    assert.ok(!buildJob.includes(s), s);
-  }
+  for (const s of ["quality-gate", "quality-report", "quality-baseline"]) assert.ok(!buildJob.includes(s), s);
 });
 
-test("AC-2.1 quality-report.json is produced and uploaded with if always()", () => {
-  assert.ok(iQuality >= 0);
-  const s = upload("quality-report");
-  assert.ok(s);
-  assert.equal(input(s, "path"), "quality-report.json");
-  assert.match(unwrap(field(s, "if")), /^always\(\)$/);
-  assert.ok(testSteps.indexOf(s) > iQuality);
-  // The report-producing path must also survive a failed npm test.
-  const python = idx((x) => /uses: actions\/setup-python@/.test(x));
-  const pip = idx((x) => pipInstalls(x).length > 0);
-  for (const i of [python, pip, iQuality]) {
-    assert.ok(i >= 0);
-    assert.match(unwrap(field(testSteps[i], "if")), ALWAYS);
-  }
+test("AC-2.1 the quality gate runs after a failed npm test and is skipped only on cancel", () => {
+  assert.ok(iGate >= 0);
+  assert.equal(unwrap(field(testSteps[iGate], "if")), "!cancelled()");
 });
 
-test("AC-2.2 quality-report upload is not narrowed", () => {
-  const s = upload("quality-report");
-  assert.ok(s);
-  assert.ok(!/continue-on-error/.test(s));
-  assert.ok(!/^    if:/m.test(testJob));
-  assert.equal(unwrap(field(s, "if")), "always()");
-});
-
-test("AC-3.1 quality failure fails the job", () => {
-  assert.ok(iQuality >= 0);
-  assert.equal(run(testSteps[iQuality]), "npm run quality");
-  const bad = /continue-on-error|\|\| true|\|\| exit 0|set \+e|; true/;
-  assert.ok(!bad.test(testSteps[iQuality]));
+test("AC-2.2 the quality gate is not made non-blocking and the job is not narrowed", () => {
+  assert.ok(iGate >= 0);
+  assert.ok(!/continue-on-error|\|\| true/.test(testSteps[iGate]));
   assert.ok(!/continue-on-error/.test(testJob.split("\n    steps:")[0]));
+  assert.ok(!/^    if:/m.test(testJob));
+  assert.ok(workflowFile.includes(`\n  test:\n    if: ${FULL_CI}\n`));
 });
 
-test("AC-3.2 quality step is not skipped on pull requests", () => {
-  assert.ok(iQuality >= 0);
-  const cond = field(testSteps[iQuality], "if");
-  if (cond !== null) assert.match(unwrap(cond), ALWAYS);
+test("AC-3.1 no event or ref condition skips the quality gate on a push to main", () => {
+  assert.ok(iGate >= 0);
+  assert.doesNotMatch(field(testSteps[iGate], "if"), /github\.event_name|github\.ref|push|pull_request/);
 });
 
-test("AC-4.1 lizard is installed from the pinned requirements file", () => {
-  assert.ok(iQuality >= 0);
-  // Every pip install is the one pinned requirements install, as a standalone step.
-  for (const s of testSteps) for (const c of pipInstalls(s)) assert.equal(c, PIP_CMD);
-  const first = idx((s) => run(s) === PIP_CMD);
-  assert.ok(first >= 0 && first < iQuality);
-  assert.ok(runsAlways(testSteps[first]));
-  assert.ok(reqLines.some((l) => /^lizard==\d+(\.\d+)+$/.test(l.trim())));
-});
-
-test("AC-4.2 history for the merge base is available", () => {
-  assert.ok(iQuality >= 0);
+test("AC-4.1 history for the merge base is available before the quality gate", () => {
+  assert.ok(iGate >= 0);
   const checkout = testSteps.find((s) => /uses: actions\/checkout@/.test(s));
   assert.ok(checkout);
-  // The full-history checkout has to run before quality reads origin/main.
-  assert.ok(testSteps.indexOf(checkout) < iQuality);
+  assert.ok(testSteps.indexOf(checkout) < iGate);
   assert.equal(input(checkout, "ref"), "${{ github.event.pull_request.head.sha }}");
   assert.equal(input(checkout, "fetch-depth"), "0");
   assert.equal(field(checkout, "if"), null);
@@ -196,148 +151,16 @@ test("AC-5.1 triggers on pull_request and push to main only", () => {
   assert.deepEqual(section(on, "pull_request"), ["branches:", "- main"]);
 });
 
-test("AC-5.2 coverage baseline is uploaded on push only", () => {
-  assert.ok(iTest >= 0);
-  const s = upload("coverage-baseline");
-  assert.ok(s);
-  assert.equal(input(s, "path"), "lcov.info");
-  assert.ok(testSteps.indexOf(s) > iTest);
-  assert.equal(unwrap(field(s, "if")), "github.event_name == 'push'");
+test("AC-6.1 the action uploads the report and the baseline, so the workflow has no upload or download step", () => {
+  assert.ok(iGate >= 0);
+  assert.deepEqual(uploads, []);
+  assert.doesNotMatch(text, /upload-artifact|download-artifact|gh run download|gh api/);
+  assert.ok(!text.includes(["coverage", "baseline"].join("-")));
+  assert.equal(input(testSteps[iGate], "report-artifact"), null, "the default report artifact is quality-report");
+  assert.equal(input(testSteps[iGate], "baseline-artifact"), null, "the default baseline artifact is quality-baseline");
 });
 
-test("AC-5.3 exactly two uploads with unique names and paths", () => {
-  const pairs = uploads.map((s) => `${input(s, "name")}=${input(s, "path")}`).sort();
-  assert.deepEqual(pairs, ["coverage-baseline=lcov.info", "quality-report=quality-report.json"]);
-});
-
-test("AC-6.1 baseline is downloaded from the latest successful main run", () => {
-  assert.ok(download);
-  // A folded scalar would join the script's lines; it must be a literal block.
-  assert.equal(typeof script(download), "string");
-  assert.ok(iQuality >= 0 && iDownload < iQuality);
-  assert.equal(unwrap(field(download, "if")), "github.event_name == 'pull_request' && !cancelled()");
-  assert.match(download, /^\s+GH_TOKEN: \$\{\{ (github\.token|secrets\.GITHUB_TOKEN) \}\}$/m);
-  assert.ok(!field(download, "shell"));
-  // The download must land in the repository root, where the coverage check reads it.
-  assert.ok(!field(download, "working-directory"));
-  assert.ok(!/^\s+working-directory:|^\s*defaults:/m.test(text));
-  assert.ok(!download.includes("github.run_id"));
-});
-
-// Runs the real download script from a repository-root working directory with a stub `gh`
-// that serves fixture responses (no jq needed; the script filters with node) and records
-// every call. Without --paginate and --slurp the artifact list returns its first page only.
-function runDownload({ pages = [[]], runs = {}, runArtifacts = {}, downloadFails = [], listFails, goneRuns = [], goneRecheck = [] }) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "dl-"));
-  const bin = path.join(dir, "bin");
-  const cwd = path.join(dir, "repo");
-  fs.mkdirSync(bin);
-  fs.mkdirSync(cwd);
-  const fix = path.join(dir, "fix");
-  fs.mkdirSync(fix);
-  const log = path.join(dir, "calls.log");
-  const fx = (name, value) => fs.writeFileSync(path.join(fix, name), JSON.stringify(value));
-  const wrap = (list) => ({
-    artifacts: list.map(({ id, expired = false }) => ({ expired, workflow_run: { id, head_branch: "main" } })),
-  });
-  fx("pages.json", pages.map(wrap));
-  fx("page1.json", wrap(pages[0]));
-  for (const [id, r] of Object.entries(runs)) fx(`run-${id}.json`, r);
-  for (const [id, list] of Object.entries(runArtifacts)) fx(`runart-${id}.json`, { artifacts: list });
-  fs.writeFileSync(
-    path.join(bin, "gh"),
-    `#!/usr/bin/env bash
-echo "$*" >> "${log}"
-fix="${fix}"
-gone() { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }
-if [ "$1" = "run" ] && [ "$2" = "download" ]; then
-  case " ${downloadFails.join(" ")} " in *" $3 "*) echo "download failed" >&2; exit 1;; esac
-  while [ $# -gt 0 ]; do [ "$1" = "--dir" ] && target="$2"; shift; done
-  mkdir -p "$target" && echo "TN:" > "$target/lcov.info"
-  exit 0
-fi
-[ "$1" = "api" ] || exit 2
-shift
-url=""; paginate=""; slurp=""
-while [ $# -gt 0 ]; do
-  case "$1" in --paginate) paginate=1;; --slurp) slurp=1;; --jq) exit 6;; *) url="$1";; esac
-  shift
-done
-case "$url" in
-  "repos/o/r/actions/artifacts?name=coverage-baseline&per_page=100")
-    ${listFails ? "exit 1" : ""}
-    if [ -n "$paginate" ] && [ -n "$slurp" ]; then cat "$fix/pages.json"
-    elif [ -z "$paginate" ]; then cat "$fix/page1.json"
-    else exit 5; fi
-    exit 0 ;;
-  "repos/o/r/actions/runs/"*"/artifacts?name=coverage-baseline")
-    id="\${url#repos/o/r/actions/runs/}"; id="\${id%%/*}"
-    case " ${goneRecheck.join(" ")} " in *" $id "*) gone;; esac
-    file="$fix/runart-$id.json" ;;
-  "repos/o/r/actions/runs/"*)
-    id="\${url#repos/o/r/actions/runs/}"
-    case " ${goneRuns.join(" ")} " in *" $id "*) gone;; esac
-    file="$fix/run-$id.json" ;;
-  *) exit 3 ;;
-esac
-[ -f "$file" ] || exit 4
-cat "$file"
-`,
-    { mode: 0o755 },
-  );
-  const r = spawnSync("bash", ["-e", "-c", script(download)], {
-    cwd,
-    encoding: "utf8",
-    env: { PATH: `${bin}:${path.dirname(process.execPath)}:/usr/bin:/bin`, GITHUB_REPOSITORY: "o/r" },
-  });
-  const calls = fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : [];
-  return {
-    status: r.status,
-    calls,
-    downloads: calls.filter((c) => c.startsWith("run download")),
-    landed: fs.existsSync(path.join(cwd, "quality-baseline", "lcov.info")),
-  };
-}
-
-const WF = ".github/workflows/pull-request.yml@refs/heads/main";
-const goodRun = (n, extra = {}) => ({ conclusion: "success", event: "push", head_branch: "main", path: WF, run_number: n, ...extra });
-const DL = (id) => `run download ${id} --repo o/r --name coverage-baseline --dir quality-baseline`;
-const arts = (...ids) => ids.map((id) => ({ id }));
-
-test("AC-6.1 download script picks the newest eligible run whatever the artifact order", () => {
-  const r = runDownload({
-    pages: [arts(10, 20, 30, 40, 50, 60)],
-    runs: {
-      10: goodRun(5),
-      20: goodRun(6),
-      30: goodRun(9, { path: ".github/workflows/other.yml@refs/heads/main" }),
-      40: goodRun(8, { conclusion: "failure" }),
-      50: goodRun(7, { event: "pull_request" }),
-      60: goodRun(10, { head_branch: "feature" }),
-    },
-  });
-  assert.equal(r.status, 0);
-  assert.deepEqual(r.downloads, [DL(20)]);
-  // The artifact lands in quality-baseline/lcov.info under the repository root.
-  assert.ok(r.landed);
-});
-
-test("AC-6.1 download script walks every page of retained artifacts", () => {
-  const r = runDownload({
-    pages: [arts(10), arts(20)],
-    runs: { 10: goodRun(1), 20: goodRun(2) },
-  });
-  assert.equal(r.status, 0);
-  assert.deepEqual(r.downloads, [DL(20)]);
-});
-
-test("AC-6.1 download script ignores expired artifacts", () => {
-  const r = runDownload({ pages: [[{ id: 10, expired: true }]], runs: { 10: goodRun(5) } });
-  assert.equal(r.status, 0);
-  assert.deepEqual(r.downloads, []);
-});
-
-test("AC-6.2 permissions are read-only with actions: read", () => {
+test("AC-5.1 permissions are read-only with actions: read", () => {
   const perms = text.slice(text.indexOf("\npermissions:"), text.indexOf("\njobs:"));
   assert.deepEqual(
     perms.split("\n").map((l) => l.trim()).filter(Boolean),
@@ -345,73 +168,6 @@ test("AC-6.2 permissions are read-only with actions: read", () => {
   );
   // A job-level block would replace the workflow-level permissions.
   for (const j of allJobs) assert.ok(!/^    permissions:/m.test(j.split("\n    steps:")[0]));
-});
-
-test("AC-7.1 a missing baseline does not fail the job, real errors do", () => {
-  assert.ok(download);
-  assert.ok(!/continue-on-error/.test(download));
-  const none = runDownload({});
-  assert.equal(none.status, 0);
-  assert.deepEqual(none.downloads, []);
-  const noSuccess = runDownload({ pages: [arts(5)], runs: { 5: goodRun(1, { conclusion: "failure" }) } });
-  assert.equal(noSuccess.status, 0);
-  assert.deepEqual(noSuccess.downloads, []);
-  // A candidate that vanished after discovery falls through to the next one, then to no baseline.
-  const gone = runDownload({
-    pages: [arts(5, 6)],
-    runs: { 5: goodRun(1), 6: goodRun(2) },
-    runArtifacts: { 5: [], 6: [{ expired: true }] },
-    downloadFails: [5, 6],
-  });
-  assert.equal(gone.status, 0);
-  assert.deepEqual(gone.downloads, [DL(6), DL(5)]);
-  const fallback = runDownload({
-    pages: [arts(5, 6)],
-    runs: { 5: goodRun(1), 6: goodRun(2) },
-    runArtifacts: { 6: [] },
-    downloadFails: [6],
-  });
-  assert.equal(fallback.status, 0);
-  assert.deepEqual(fallback.downloads, [DL(6), DL(5)]);
-  // A source run deleted before its metadata lookup is skipped.
-  const goneMeta = runDownload({ pages: [arts(5, 6)], runs: { 5: goodRun(1) }, goneRuns: [6] });
-  assert.equal(goneMeta.status, 0);
-  assert.deepEqual(goneMeta.downloads, [DL(5)]);
-  const onlyGoneMeta = runDownload({ pages: [arts(5)], goneRuns: [5] });
-  assert.equal(onlyGoneMeta.status, 0);
-  assert.deepEqual(onlyGoneMeta.downloads, []);
-  // A source run deleted after a failed transfer is skipped.
-  const goneRecheck = runDownload({
-    pages: [arts(5, 6)],
-    runs: { 5: goodRun(1), 6: goodRun(2) },
-    downloadFails: [6],
-    goneRecheck: [6],
-  });
-  assert.equal(goneRecheck.status, 0);
-  assert.deepEqual(goneRecheck.downloads, [DL(6), DL(5)]);
-  const onlyGoneRecheck = runDownload({ pages: [arts(5)], runs: { 5: goodRun(1) }, downloadFails: [5], goneRecheck: [5] });
-  assert.equal(onlyGoneRecheck.status, 0);
-  // Lookup, run metadata and transfer errors stay fatal.
-  assert.notEqual(runDownload({ listFails: true }).status, 0);
-  assert.notEqual(runDownload({ pages: [arts(5)] }).status, 0);
-  const still = runDownload({
-    pages: [arts(5)],
-    runs: { 5: goodRun(1) },
-    runArtifacts: { 5: [{ expired: false }] },
-    downloadFails: [5],
-  });
-  assert.notEqual(still.status, 0);
-  assert.deepEqual(still.downloads, [DL(5)]);
-  const unknown = runDownload({ pages: [arts(5)], runs: { 5: goodRun(1) }, downloadFails: [5] });
-  assert.notEqual(unknown.status, 0);
-});
-
-test("AC-7.2 the quality step does not depend on the download", () => {
-  assert.ok(download && iQuality >= 0);
-  const cond = field(testSteps[iQuality], "if") || "";
-  assert.ok(!/steps|needs|outputs|outcome/.test(cond));
-  assert.ok(!/needs/.test(testJob));
-  assert.ok(ALWAYS.test(unwrap(cond)) || cond === "");
 });
 
 const PINNED = /@([0-9a-f]{40}|v?\d+\.\d+\.\d+)$/;
@@ -441,8 +197,7 @@ function assertActionsPinned(workflowText) {
 }
 
 test("AC-8.1 added actions are pinned", () => {
-  assert.ok(uploads.length > 0);
-  assert.equal(assertActionsPinned(text), 7);
+  assert.equal(assertActionsPinned(text), 5);
 });
 
 test("AC-7.2 the pinning check rejects unpinned references, including the former exemptions", () => {
@@ -458,6 +213,12 @@ test("AC-7.2 the pinning check rejects unpinned references, including the former
         assert.throws(() => assertActionsPinned(mutated), assert.AssertionError, `${jobName} ${action}@${bad}`);
       }
     }
+  }
+  // The shared action must be pinned to exactly v1.1.0 form: a moving tag or a partial version is rejected.
+  for (const bad of ["v1", "main", "v1.1"]) {
+    const mutated = text.replace(GATE, `Abaniumbay/quality-gate@${bad}`);
+    assert.notEqual(mutated, text);
+    assert.throws(() => assertActionsPinned(mutated), assert.AssertionError, bad);
   }
   // A pinned reference in a step name must not stand in for the step's real `uses:`.
   const decoy = text.replace("      - uses: actions/checkout@", "      - name: Checkout uses: actions/checkout@v7.0.1 here\n        uses: actions/checkout@main\n      - uses: actions/checkout@");
@@ -490,16 +251,7 @@ test("AC-1.1 both jobs set up Node 26 and no other node-version exists", () => {
   for (const m of all) assert.equal(m[1].trim(), "26");
 });
 
-test("AC-3.1 the Test job sets up Python 3.15.3 exactly", () => {
-  const py = testSteps.filter((s) => (field(s, "uses") || "").startsWith("actions/setup-python@"));
-  assert.equal(py.length, 1);
-  assert.equal(input(py[0], "python-version").replace(/["']/g, ""), "3.15.3");
-  const all = [...text.matchAll(/python-version: (.+)/g)];
-  assert.equal(all.length, 1);
-  assert.equal(all[0][1].trim().replace(/["']/g, ""), "3.15.3");
-});
-
-test("AC-3.1 AC-12.1 AC-13.1 PocketBase is installed through the verifying script before npm test and cannot be skipped", () => {
+test("AC-12.1 AC-13.1 PocketBase is installed through the verifying script before npm test and cannot be skipped", () => {
   const install = testSteps.findIndex((s) => field(s, "name") === "Install PocketBase");
   const npmTest = testSteps.findIndex((s) => run(s) === "npm test");
   assert.ok(install >= 0 && npmTest > install);
@@ -542,18 +294,14 @@ test("AC-13.2 the Install PocketBase step fails on a mismatching archive and lea
 
 test("AC-8.2 installed tools are pinned", () => {
   const runs = allSteps.map((s) => run(s) || "").join("\n");
-  const pips = allSteps.flatMap(pipInstalls);
-  assert.ok(pips.length > 0);
-  for (const c of pips) assert.equal(c, PIP_CMD);
+  // AC-25.1: the shared action sets up its own Python, so the workflow has no Python setup or pip install.
+  assert.deepEqual(allSteps.flatMap(pipInstalls), []);
+  assert.ok(!allSteps.some((s) => /uses: actions\/setup-python@/.test(s)));
+  assert.doesNotMatch(text, /python-version/);
   for (const raw of commands(runs)) {
     const c = raw.replace(/^(?:(?:env|sudo|command|exec)(?:\s+(?:-\S+|\w+=\S*))*\s+)+/, "");
     assert.ok(!(/^npm\b/.test(c) && /\b(install|i|add)\b/.test(c) && /(^|\s)(?:(?:-g|--global)(?:\s|=|$)|--location(?:=|\s+)["']?global["']?(?:\s|$))/.test(c)), c);
   }
   assert.ok(!/\bnpx\b|apt-get install|gh extension install/.test(runs));
-  assert.ok(reqLines.length > 0);
-  for (const l of reqLines) assert.match(l.trim(), /^[\w.-]+==\d+(\.\d+)*$/);
   assert.match(testJob, /^ {6}POCKETBASE_VERSION: \d+\.\d+\.\d+$/m);
-  const versions = [...testJob.matchAll(/python-version: (.+)/g)];
-  assert.ok(versions.length > 0);
-  for (const m of versions) assert.match(m[1].trim().replace(/["']/g, ""), /^\d+\.\d+\.\d+$/);
 });

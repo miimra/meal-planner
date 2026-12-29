@@ -1,0 +1,38 @@
+version = 1
+base = "origin/main"
+
+[limits]
+cyclomatic-complexity = 15
+function-lines = 80
+parameters = 6
+changed-line-coverage = 80
+
+[[coverage]]
+name = "app"
+report = "lcov.info"
+format = "lcov"
+include = ["app/**", "pb_hooks/**", "pb_migrations/**", "scripts/**"]
+exclude = [
+  # Test files are not production code; Node 22 reports them in lcov, so the total leaves them out.
+  "test/**",
+  # Test files named test.js or test-*.js (Node's default test-file patterns), not production code.
+  "**/{test,test-*}.{js,mjs,cjs,ts,mts,cts}",
+  # Test files named *-test.js, *_test.js or *.test.js (Node's default patterns), not production code.
+  "**/*{-,_,.}test.{js,mjs,cjs,ts,mts,cts}",
+]
+
+[[architecture]]
+name = "import-boundaries"
+format = "dependency-cruiser"
+command = [
+  "node",
+  "node_modules/dependency-cruiser/bin/dependency-cruiser.mjs",
+  "--config", ".dependency-cruiser.cjs",
+  "--ts-config", "tsconfig.json",
+  "--ts-pre-compilation-deps",
+  "--do-not-follow", "(^|/)node_modules/",
+  # node_modules at any depth, plus generated or local-only directories at the repository root.
+  "--exclude", "(^|/)node_modules/|^(\\.next|\\.git|coverage|out|build|backups|pb_data|\\.vercel|quality-baseline)/",
+  "--output-type", "json",
+  ".",
+]
