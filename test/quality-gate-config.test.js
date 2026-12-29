@@ -174,7 +174,7 @@ test("AC-23.1 package.json has no quality script and keeps the others", () => {
 test("AC-26.1 no tracked file references the old tooling", () => {
   const { execFileSync } = require("node:child_process");
   const needles = [["npm run", "quality"].join(" "), ["quality", "run.mjs"].join("/"), ["quality", "checks"].join("/"), ["quality", "limits.json"].join("/"),
-    ["quality", "requirements.txt"].join("/"), ["liz", "ard"].join(""), ["QUALITY", "BASE"].join("_"), ["QUALITY", "LIZARD"].join("_"), ["coverage", "baseline"].join("-")];
+    ["quality", "requirements.txt"].join("/"), ["liz", "ard"].join(""), ["QUALITY", "BASE"].join("_"), ["QUALITY_LIZ", "ARD"].join(""), ["coverage", "baseline"].join("-")];
   const files = execFileSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
   const hits = [];
   for (const f of files) {
