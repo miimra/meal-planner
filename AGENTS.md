@@ -10,11 +10,11 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 ## Before pushing
 
-Run `npm test` and then `npm run quality` before pushing. `npm test` also writes `lcov.info`; `npm run quality` runs the checks in `quality/checks/` against the changes since `origin/main` (override with `QUALITY_BASE`) and writes `quality-report.json`. That file is the result of the run: any check with status `fail` makes the command exit non-zero, and the violations listed there must be fixed before you push.
+Run `npm test` before pushing. It also writes `lcov.info`. CI then runs the shared [`Abaniumbay/quality-gate`](https://github.com/Abaniumbay/quality-gate) action, which checks complexity, changed-line coverage, import boundaries and suppressions against the changes since `origin/main` and uploads `quality-report.json`. Its limits and inputs are in `quality/config.toml`; fix every violation the report lists.
 
 ## Import boundaries
 
-`npm run quality` runs dependency-cruiser (`.dependency-cruiser.cjs`) over the whole repository and fails on these rules:
+The `architecture` check of the quality gate runs dependency-cruiser (`.dependency-cruiser.cjs`) over the whole repository, as set in `quality/config.toml`, and fails on these rules:
 
 - `app-not-to-server-side`: `app/` must not import from `pb_hooks/`, `pb_migrations/`, `test/` or `scripts/`.
 - `pocketbase-not-to-app`: `pb_hooks/` and `pb_migrations/` must not import from `app/`.

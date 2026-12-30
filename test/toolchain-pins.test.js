@@ -76,48 +76,6 @@ test("AC-8.1 the Dockerfile runtime stage uses an Alpine newer than 3.20", () =>
   assert.ok(!d.includes("alpine:3.20"));
 });
 
-test("AC-4.1 quality/requirements.txt pins exactly lizard==1.26.2", () => {
-  const lines = read("quality/requirements.txt").split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#"));
-  assert.deepEqual(lines, ["lizard==1.26.2"]);
-});
-
-function lizardVersion(t, run) {
-  const out = run();
-  if (out === null) {
-    if (process.env.GITHUB_ACTIONS === "true") assert.fail("lizard is not installed in CI");
-    t.skip("pinned lizard is not installed");
-  }
-  return out;
-}
-
-test("AC-4.2 the installed lizard is the pinned version", (t) => {
-  const pinned = /lizard==(\S+)/.exec(read("quality/requirements.txt"))[1];
-  const out = lizardVersion(t, () => {
-    for (const c of [["lizard"], ["python3", "-m", "lizard"]]) {
-      const r = spawnSync(c[0], [...c.slice(1), "--version"], { encoding: "utf8" });
-      if (r.status === 0) return r.stdout.trim();
-    }
-    return null;
-  });
-  if (out === null) return;
-  assert.equal(out, pinned);
-});
-
-test("AC-3.2 the quality tooling runs on Python 3.15.3 with the pinned lizard", (t) => {
-  // The Test job installs quality/requirements.txt before npm test; this checks that interpreter's result.
-  const py = spawnSync("python3", ["--version"], { encoding: "utf8" });
-  assert.equal(py.status, 0, "python3 is available");
-  if (!/^Python 3\.15\.3\b/.test(py.stdout.trim())) {
-    if (process.env.GITHUB_ACTIONS === "true") assert.fail(`CI python3 is ${py.stdout.trim()}, not 3.15.3`);
-    return t.skip(`python3 is ${py.stdout.trim()}, not 3.15.3`);
-  }
-  const pinned = /lizard==(\S+)/.exec(read("quality/requirements.txt"))[1];
-  const v = spawnSync("python3", ["-I", "-m", "lizard", "--version"], { encoding: "utf8", cwd: os.tmpdir() });
-  if (v.status !== 0 && process.env.GITHUB_ACTIONS !== "true" && /No module named lizard/.test(v.stderr)) return t.skip("lizard is not installed for python3");
-  assert.equal(v.status, 0, v.stderr);
-  assert.equal(v.stdout.trim(), pinned);
-});
-
 const GITHUB_RELEASES = ["github.com", "pocketbase", "pocketbase", "releases", "download"].join("/");
 const archives = (v) => ["amd64", "arm64", "armv7"].map((a) => `pocketbase_${v}_linux_${a}.zip`);
 
