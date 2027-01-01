@@ -328,3 +328,11 @@ test("AC-8.2 installed tools are pinned", () => {
   assert.ok(!/\bnpx\b|apt-get install|gh extension install/.test(runs));
   assert.match(testJob, /^ {6}POCKETBASE_VERSION: \d+\.\d+\.\d+$/m);
 });
+
+test("AC-4.1 no tracked text names the former gate version", () => {
+  const former = new RegExp(["v1", "1", "0"].join("\\."));
+  const files = spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\0")
+    .filter((f) => f && !/(^|\/)package-lock\.json$/.test(f) && /\.(js|cjs|mjs|ts|tsx|md|yml|yaml|toml|json|sh)$/.test(f));
+  assert.ok(files.length > 10);
+  assert.deepEqual(files.filter((f) => former.test(fs.readFileSync(path.join(ROOT, f), "utf8"))), []);
+});
