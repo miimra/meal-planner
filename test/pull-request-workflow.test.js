@@ -92,7 +92,7 @@ const input = (s, key) => {
 const unwrap = (c) => (c || "").replace(/^\$\{\{\s*(.*?)\s*\}\}$/, "$1");
 const idx = (pred) => testSteps.findIndex(pred);
 const iTest = idx((s) => run(s) === "npm test");
-const GATE = "Abaniumbay/quality-gate@v1.1.0";
+const GATE = "Abaniumbay/quality-gate@latest";
 const iGate = idx((s) => field(s, "uses") === GATE);
 const pipInstalls = (s) => commands(run(s)).filter((c) => /\bpip3?\b.*\binstall\b/.test(c));
 const allSteps = allJobs.flatMap(steps);
@@ -105,10 +105,25 @@ function section(block, key) {
   return m && m[1].split("\n").map((l) => l.trim()).filter(Boolean);
 }
 
-test("AC-1.1 the quality gate action is pinned to v1.1.0 and runs after npm test", () => {
+test("AC-1.1 the quality gate action follows the latest release and runs after npm test", () => {
   assert.equal(testSteps.filter((s) => (field(s, "uses") || "").startsWith("Abaniumbay/quality-gate")).length, 1);
   assert.ok(iTest >= 0);
   assert.ok(iGate > iTest);
+  const others = allSteps.map((s) => field(s, "uses")).filter((u) => u && u !== GATE);
+  assert.deepEqual([...new Set(others)].sort(), ["actions/checkout@v7.0.1", "actions/setup-node@v7.2.0"]);
+});
+
+test("AC-1.1 a comment above the gate line explains following the newest release", () => {
+  const lines = workflowFile.split("\n");
+  const at = lines.indexOf(`      - uses: ${GATE}`);
+  assert.ok(at > 0);
+  let from = at;
+  while (from > 0 && /^\s*#/.test(lines[from - 1])) from--;
+  const comment = lines.slice(from, at).join(" ");
+  assert.ok(comment);
+  assert.match(comment, /newest/i);
+  assert.match(comment, /@v2\.0\.1/);
+  assert.match(comment, /one version/i);
 });
 
 test("AC-1.2 one workflow file and no quality wiring in the build job", () => {
@@ -190,6 +205,8 @@ function assertActionsPinned(workflowText) {
       const u = field(s, "uses");
       if (!u) continue;
       seen++;
+      // Only the shared quality gate may follow the moving `latest` branch.
+      if (u.slice(0, u.lastIndexOf("@")) === "Abaniumbay/quality-gate" && u.endsWith("@latest")) continue;
       assert.match(u, PINNED);
     }
   }
@@ -207,18 +224,24 @@ test("AC-7.2 the pinning check rejects unpinned references, including the former
     for (const action of ["checkout", "setup-node"]) {
       const re = new RegExp(`actions/${action}@\\S+`);
       assert.match(job, re, `${jobName} uses actions/${action}`);
-      for (const bad of ["v6", "main", "v7"]) {
+      for (const bad of ["v6", "main", "v7", "latest"]) {
         const mutated = text.replace(job, job.replace(re, `actions/${action}@${bad}`));
         assert.notEqual(mutated, text);
         assert.throws(() => assertActionsPinned(mutated), assert.AssertionError, `${jobName} ${action}@${bad}`);
       }
     }
   }
-  // The shared action must be pinned to exactly v1.1.0 form: a moving tag or a partial version is rejected.
+  // The shared action may follow `latest` or an exact release tag; any other moving or partial reference is rejected.
+  for (const ok of ["latest", "v2.0.1"]) {
+    assert.doesNotThrow(() => assertActionsPinned(text.replace(GATE, `Abaniumbay/quality-gate@${ok}`)), ok);
+  }
   for (const bad of ["v1", "main", "v1.1"]) {
     const mutated = text.replace(GATE, `Abaniumbay/quality-gate@${bad}`);
     assert.notEqual(mutated, text);
     assert.throws(() => assertActionsPinned(mutated), assert.AssertionError, bad);
+  }
+  for (const name of ["Abaniumbay/quality-gate-extra", "Abaniumbay/quality-gate/sub"]) {
+    assert.throws(() => assertActionsPinned(text.replace(GATE, `${name}@latest`)), assert.AssertionError, name);
   }
   // A pinned reference in a step name must not stand in for the step's real `uses:`.
   const decoy = text.replace("      - uses: actions/checkout@", "      - name: Checkout uses: actions/checkout@v7.0.1 here\n        uses: actions/checkout@main\n      - uses: actions/checkout@");
@@ -304,4 +327,12 @@ test("AC-8.2 installed tools are pinned", () => {
   }
   assert.ok(!/\bnpx\b|apt-get install|gh extension install/.test(runs));
   assert.match(testJob, /^ {6}POCKETBASE_VERSION: \d+\.\d+\.\d+$/m);
+});
+
+test("AC-4.1 no tracked text names the former gate version", () => {
+  const former = new RegExp(["v1", "1", "0"].join("\\."));
+  const files = spawnSync("git", ["ls-files", "-z"], { cwd: ROOT, encoding: "utf8" }).stdout.split("\0")
+    .filter((f) => f && !/(^|\/)package-lock\.json$/.test(f) && /\.(js|cjs|mjs|ts|tsx|md|yml|yaml|toml|json|sh)$/.test(f));
+  assert.ok(files.length > 10);
+  assert.deepEqual(files.filter((f) => former.test(fs.readFileSync(path.join(ROOT, f), "utf8"))), []);
 });

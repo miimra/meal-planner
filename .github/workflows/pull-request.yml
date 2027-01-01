@@ -36,7 +36,9 @@ jobs:
           sh scripts/install-pocketbase.sh "${POCKETBASE_VERSION}" amd64 "$(dirname "$POCKETBASE_BIN")"
           chmod +x "$POCKETBASE_BIN"
       - run: npm test
-      - uses: Abaniumbay/quality-gate@v1.1.0
+      # Following the newest gate release is intended: latest moves to each release.
+      # Naming a release tag here (for example @v2.0.1) keeps the repository on one version.
+      - uses: Abaniumbay/quality-gate@latest
         if: ${{ !cancelled() }}
 
   build:
